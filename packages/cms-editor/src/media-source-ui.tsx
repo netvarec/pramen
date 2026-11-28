@@ -35,10 +35,10 @@ export function editorCall(api: Pick<Api, "call">): EditorApi["call"] {
 
 /** One source's browser, inside the boundary a deployment's component gets everywhere it
  * renders in our tree: a throw costs this tab or dialog, not the editor. */
-export function MediaSourceBrowser({ source, ...props }: MediaSourceProps & { source: MediaSource }) {
+export function MediaSourceBrowser({ source, failureFrame, ...props }: MediaSourceProps & { source: MediaSource; failureFrame?: (failure: ReactNode) => ReactNode }) {
   const { Browser } = source;
   return (
-    <PanelBoundary slug={source.label}>
+    <PanelBoundary slug={source.label} {...(failureFrame ? { frame: failureFrame } : {})}>
       <Browser {...props} />
     </PanelBoundary>
   );
@@ -118,7 +118,22 @@ export function MediaSourceDialog({ source, call, onClose, onImported }: { sourc
   // sheet of its design system), so the editor adds none. The source then owns closing too,
   // Esc included, and reports it through `onCancel`.
   if (source.frame === "own") {
-    return <MediaSourceBrowser source={source} call={call} mode="library" onDone={onImported} onCancel={onClose} />;
+    // If the source throws, it drew no surface of its own and gave no way out, so its error is
+    // shown in the editor's dialog, which closes like any other.
+    return (
+      <MediaSourceBrowser
+        source={source}
+        call={call}
+        mode="library"
+        onDone={onImported}
+        onCancel={onClose}
+        failureFrame={(failure) => (
+          <Dialog isOpen isDismissable size="lg" title={source.label} closeLabel={t("common.close")} onOpenChange={(open) => !open && onClose()}>
+            {failure}
+          </Dialog>
+        )}
+      />
+    );
   }
   return (
     <Dialog isOpen isDismissable size="lg" title={source.label} closeLabel={t("common.close")} onOpenChange={(open) => !open && onClose()}>

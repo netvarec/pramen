@@ -14,6 +14,14 @@ there are no backward-compatibility guarantees yet.
 
 ## [Unreleased]
 
+### Added
+
+- **`MediaSource.frame` (`@pramen/cms-editor`; docs/decisions/0001, X4).** `"own"` renders a
+  media source's `Browser` on the Media screen without the editor's dialog, for a source with its
+  own surface; it then owns closing and calls `onCancel`. A throwing own-frame source shows its
+  error in the editor's dialog. Default `"editor"`, unchanged. The field picker's tab is
+  unchanged.
+
 ### Changed
 
 - **The editor's nav entries and brand are real links (`@pramen/cms-editor`).** Both chromes

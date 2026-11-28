@@ -188,9 +188,27 @@ describe("MediaSource.frame", () => {
   const Browser = () => null;
   const props = { call: async () => null as never, onClose: () => {}, onImported: () => {} };
 
-  test("frame: own renders the source's browser alone", () => {
-    const el = MediaSourceDialog({ ...props, source: { id: "own", label: "Own", Browser, frame: "own" } }) as ReactElement;
+  test("frame: own renders the source's browser alone, in library mode, wired to close and import", () => {
+    const el = MediaSourceDialog({ ...props, source: { id: "own", label: "Own", Browser, frame: "own" } }) as ReactElement<Record<string, unknown>>;
     expect(el.type).toBe(MediaSourceBrowser);
+    expect(el.props).toMatchObject({ mode: "library", onCancel: props.onClose, onDone: props.onImported });
+  });
+
+  // A source with its own surface that throws drew no surface and gave no way out, so its
+  // error goes into the editor's dialog, which closes.
+  test("frame: own puts a failing source's error in a closable dialog", () => {
+    const el = MediaSourceDialog({ ...props, source: { id: "own", label: "Own", Browser, frame: "own" } }) as ReactElement<{ failureFrame: (n: ReactElement) => ReactElement }>;
+    const framed = el.props.failureFrame(<p>boom</p>);
+    expect(framed.type).not.toBe("p");
+    expect((framed.props as { isDismissable?: boolean }).isDismissable).toBe(true);
+  });
+
+  test("PanelBoundary wraps its failure message in `frame` when given one", () => {
+    const boundary = new PanelBoundary({ slug: "s", children: null, frame: (box) => <section data-framed="yes">{box}</section> });
+    boundary.state = { failure: "boom" };
+    const html = renderToStaticMarkup(boundary.render() as ReactElement);
+    expect(html).toContain('data-framed="yes"');
+    expect(html).toContain("boom");
   });
 
   test("the default (and frame: editor) keeps the editor's dialog", () => {
