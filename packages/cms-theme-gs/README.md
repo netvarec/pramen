@@ -15,7 +15,8 @@ editor's public seams only:
   | `nav` | Schema editor and account settings out of the bar ("Content structure" goes to the account menu), Users promoted into the first group, empty groups dropped. |
   | `account` | GS's bar avatar: podoba's `Avatar` at its default size, with the picture the provider sent (`me.profile.picture`) and the editor's own menu behind it. |
 
-  Two slots the theme leaves alone (`GS_UNTHEMED_SLOTS`). `mediaSources` is the
+  Slots the theme leaves alone (`GS_UNTHEMED_SLOTS`). `mediaFile` is dressed through the
+  theme's `mediaDetail` frame instead. `mediaSources` is the
   deployment's own external stores, not a look. Pass yours through `gsEditor({ slots: { mediaSources } })`;
   on Media its actions land in the upload hub next to the upload button. `mediaOverview` is not
   themed yet, so Media opens on the grid until the theme's own overview lands (or you pass yours).
