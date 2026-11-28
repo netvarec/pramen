@@ -1299,19 +1299,6 @@ export const cmsSchema = {
       terms: r.manyToMany("cms_terms", { through: "cms_media_terms", sourceColumn: "mediaId", targetColumn: "termId" }),
     }),
   ),
-  // A storage key whose media row has been PURGED and whose object is not yet confirmed
-  // deleted. `purgeMedia` writes it before deleting the row; `collectPurgedObject` deletes the
-  // object (unless another row still holds the key) and only then this record, retried by the
-  // `cms:purgeMediaObject` task while storage fails. `createMedia` refuses a key that has one.
-  // So there is always a durable handle on an object nothing in the library points at, and a
-  // new registration can never land on an object that is about to go.
-  //
-  // In no policy fragment, deliberately: it is read and written only by these handlers through
-  // raw `exec`, and a grant would let an app handler forge or drop a record.
-  cms_media_purges: Entity((t) => ({
-    key: primaryKey(t.text()),
-    purgedAt: defaultTo(t.text(), expr.now()),
-  })),
 };
 
 // --- media: what the library may be sorted and filtered by ---------------------------------
@@ -2261,22 +2248,6 @@ const notFound = (what: string) => new PramenError(`${what} not found`, 404, "no
  * DO's, D1's behind a `D1_ERROR:` prefix, bun:sqlite's: "UNIQUE constraint failed:
  * cms_media.fileKey") and Postgres's ("duplicate key value violates unique constraint", with
  * the index named after the column), for the `postgresDialect` port. */
-/**
- * Delete a purged media object once nothing in the library points at it (see
- * `cms_media_purges`). The object first, the record only after storage confirmed, so a storage
- * failure throws with the record still in place for the task to retry. While any row (trash
- * included) still holds the key, a legacy duplicate from before `fileKey`'s unique index, the
- * object and the record both STAY: removing the record there would open a window in which a new
- * registration could land on an object the holder's own purge is about to delete. That purge
- * collects it.
- */
-async function collectPurgedObject(db: CmsDb, files: { delete(key: string): Promise<void> }, key: string): Promise<void> {
-  const held = await db.exec(`SELECT 1 AS x FROM cms_media WHERE "fileKey" = ? OR json_extract(file, '$.key') = ? LIMIT 1`, key, key);
-  if (held.length > 0) return;
-  await files.delete(key);
-  await db.exec(`DELETE FROM cms_media_purges WHERE key = ?`, key);
-}
-
 const isFileKeyConflict = (e: unknown): boolean => {
   const msg = e instanceof Error ? e.message : String(e);
   return /filekey/i.test(msg) && /UNIQUE constraint failed|duplicate key value violates unique constraint/i.test(msg);
@@ -4398,13 +4369,6 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       if (!input.ref.key.startsWith(`${ctx.tenant}/media/`)) throw new BadRequest("ref.key is not a media upload");
       const dup = await cdb(ctx).exec("SELECT id FROM cms_media WHERE json_extract(file, '$.key') = ? LIMIT 1", input.ref.key);
       if (dup[0]) throw new BadRequest("this file is already in the media library");
-      // A key whose row was purged and whose object is not yet confirmed deleted: registering
-      // it would put a row on bytes the purge's collection is about to delete. Checked AFTER the
-      // row check, and the purge writes the record BEFORE deleting the row, so a registration
-      // that found no row finds the record (see `cms_media_purges`).
-      if ((await cdb(ctx).exec("SELECT 1 AS x FROM cms_media_purges WHERE key = ? LIMIT 1", input.ref.key))[0]) {
-        throw new Conflict("this file is being deleted; upload it again");
-      }
       const head = await ctx.files.head(input.ref.key);
       if (!head) throw new BadRequest("uploaded file not found in storage");
       const file: FileRef = {
@@ -4637,16 +4601,8 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       return { ok: true as const };
     }, { ...editor, ...mediaIdInput }),
 
-    /** Permanently remove trashed media: the row, then the R2 object. Reviewer-gated and
-     * irreversible.
-     *
-     * The object is not deleted here directly but COLLECTED (`collectPurgedObject`) through a
-     * durable record (`cms_media_purges`), written BEFORE the row goes: `/media` serves an
-     * object with no DB check and the store has no list, so a handle has to survive anything
-     * that can fail between the row and the bytes. The collection runs right away, and the
-     * `cms:purgeMediaObject` task repeats it until storage confirms. `objectDeleted` says
-     * which: `false` means the bytes are still served and the retry is queued (storage
-     * failed), or another row still holds the key (a duplicate from before the unique index). */
+    /** Permanently remove trashed media: the row AND the R2 object. Reviewer-gated and
+     * irreversible; the blob is gone. */
     purgeMedia: mutation(async (ctx, input: { id: string }) => {
       const db = cdb(ctx);
       const rows = await db.exec("SELECT id, file FROM cms_media WHERE id = ? AND deletedAt IS NOT NULL LIMIT 1", input.id);
@@ -4656,24 +4612,15 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // this one), so parse it before reaching for the key.
       const file = typeof media.file === "string" ? (JSON.parse(media.file) as { key?: string }) : asObj(media.file);
       const key = String(file.key ?? "");
-      // Record, then row: a registration that finds no row then finds the record
-      // (`createMedia`), and the object keeps a handle whatever fails after this point.
-      if (key) await db.exec(`INSERT INTO cms_media_purges (key) VALUES (?) ON CONFLICT (key) DO NOTHING`, key);
+      // Bytes FIRST, and a failure is an error. The row is the only handle on the key (the
+      // store has no list), and `/media` serves the object with no DB check, so deleting
+      // the row before a failed object delete would report a takedown that never happened
+      // and leave nothing to retry it from. Deleting a missing key is a no-op, so a retry
+      // after a partial failure (D1 has no rollback) is safe.
+      if (key) await ctx.files.delete(key);
       await db.exec("DELETE FROM cms_media WHERE id = ?", input.id);
       markChanged(db, "cms_media");
-      let objectDeleted = !key;
-      if (key) {
-        await ctx.tasks.enqueue({ kind: "cms:purgeMediaObject", payload: { key } });
-        try {
-          await collectPurgedObject(db, ctx.files, key);
-          objectDeleted = (await db.exec(`SELECT 1 AS x FROM cms_media_purges WHERE key = ?`, key)).length === 0;
-        } catch (e) {
-          // Storage failed: the record stays and the task retries. Logged, not thrown: the
-          // row is already gone, so a thrown purge could only be retried into a 404.
-          console.error(`pramen/cms: purgeMedia: deleting ${key} failed, a retry is queued: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      }
-      return { ok: true as const, objectDeleted };
+      return { ok: true as const };
     }, { ...reviewer, ...mediaIdInput }),
 
     listContentTypes: query((ctx) => cdb(ctx).find({ from: "cms_content_types", orderBy: { column: "name" } }), viewer),
@@ -7319,7 +7266,8 @@ export const cmsMigrations: readonly DataMigration[] = [
     // A store may ALREADY hold two rows for one key (the race the index now prevents): only the
     // OLDEST row of each key gets it, the others keep NULL, which the unique index allows, so
     // this can never fail on them (a failing data migration would stop the boot). Those
-    // leftovers are counted in a warning, and `purgeMedia` keeps an object another row holds.
+    // leftovers are counted in a warning. Purging either row of such a pair still deletes the
+    // shared file, as it always has; that is tracked separately, not fixed here.
     //
     // Rows written by an OLDER isolate during the deploy (after this ran, before it was
     // replaced) keep NULL for good; `createMedia`'s `json_extract` check still guards them.
@@ -7342,7 +7290,7 @@ export const cmsMigrations: readonly DataMigration[] = [
         );
         const [left] = await driver.exec(`SELECT COUNT(*) AS n FROM ${t} WHERE ${fileKey} IS NULL AND ${key} IS NOT NULL`, []);
         const n = Number(left?.n ?? 0);
-        if (n > 0) console.warn(`pramen/cms: ${n} media row(s) share a storage key with an older row and were left without fileKey. purgeMedia keeps an object another row still holds.`);
+        if (n > 0) console.warn(`pramen/cms: ${n} media row(s) share a storage key with an older row and were left without fileKey. Purging either row of such a pair deletes the shared file.`);
         return;
       } catch (e) {
         // Only a store without JSON1 (see the migration above) falls back. Anything else (a
@@ -7365,15 +7313,6 @@ export const cmsMigrations: readonly DataMigration[] = [
 ];
 
 export const cmsTasks = {
-  /** Collect a purged media object (see `cms_media_purges`): retried by the outbox until
-   * storage confirms, so a purge during a storage outage still ends with the bytes gone. */
-  "cms:purgeMediaObject": async (ctx: HandlerContext, payload: unknown) => {
-    const { key } = asObj(payload) as { key?: unknown };
-    if (typeof key !== "string" || key === "") return;
-    // Already collected (by the purge itself, or an earlier delivery): nothing to do.
-    if ((await cdb(ctx).exec(`SELECT 1 AS x FROM cms_media_purges WHERE key = ?`, key)).length === 0) return;
-    await collectPurgedObject(cdb(ctx), ctx.files, key);
-  },
   "cms:publish": async (ctx: HandlerContext, payload: unknown) => {
     const { pageId, token } = asObj(payload) as { pageId?: string; token?: string };
     if (!pageId) return;

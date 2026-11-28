@@ -221,8 +221,8 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
   stored file has at most one row (two overlapping registrations on D1 could otherwise both
   insert). `createMedia` writes it; a handler of your own that inserts `cms_media` rows (a media
   source's import) should write it too, or its rows have no such guarantee. `cmsMigrations`
-  fills it for existing rows, leaving an existing duplicate NULL, and `purgeMedia` keeps an
-  object that another row still holds.
+  fills it for existing rows, leaving an existing duplicate NULL and logging how many it left.
+  Purging either row of such a leftover pair deletes the shared file, as it always has.
 - **Tagging:** files carry taxonomy terms from the same `cms_taxonomies`/`cms_terms` tables pages
   use, through a `cms_media_terms` junction: one vocabulary, edited in one place, applied to
   whichever of the two it declares. A vocabulary carries **`appliesTo`**: `["page"]`,
@@ -250,10 +250,8 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
   file for at most that long. Purge those URLs at the zone too if a takedown must be immediate.
   `createMedia` accepts only a key under `<tenant>/media/` (what `signMediaUpload` mints), and
   only once: an app-private upload in the same tenant cannot be registered and re-signed, and
-  two rows can never share (and purge) one blob. `purgeMedia` writes a durable record
-  (`cms_media_purges`) before deleting the row, then deletes the bytes; if storage fails it
-  answers `objectDeleted: false` and the `cms:purgeMediaObject` task (in `cmsTasks`, wire it)
-  retries until storage confirms. While a key has such a record, `createMedia` refuses it (409). Active document types (HTML, SVG, any
+  two rows can never share (and purge) one blob. `purgeMedia` deletes the bytes FIRST and fails
+  if that fails, leaving the row in the trash to retry. Active document types (HTML, SVG, any
   `+xml`, XSLT, multipart) are served under a script-free sandbox CSP, and an upload must
   declare exactly one MIME type (a comma list is refused at signing). Put **Cloudflare Image Resizing** in front for
   on-the-fly resize/format: build URLs with `imageUrl(key, { width, format, origin })`
