@@ -4620,17 +4620,23 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       //
       // Unless ANOTHER row holds the same key: a duplicate registered before `fileKey`'s unique
       // index existed (the backfill leaves it NULL) or written by something other than
-      // `createMedia`. Then the object is that row's too, and only this row goes. Raw `exec`
-      // so a row in the trash counts as well: it can still be restored.
-      //
-      // Known gap: on D1 (no single writer) two purges of the LAST two holders running at once
-      // can each see the other and both keep the object, leaving it served at /media with no
-      // row. Only for duplicates from before the unique index; a later purge cannot reach it.
-      const shared = key
-        ? await db.exec(`SELECT 1 AS x FROM cms_media WHERE id <> ? AND ("fileKey" = ? OR json_extract(file, '$.key') = ?) LIMIT 1`, input.id, key, key)
-        : [];
-      if (key && shared.length === 0) await ctx.files.delete(key);
-      await db.exec("DELETE FROM cms_media WHERE id = ?", input.id);
+      // `createMedia`. Then the object is that row's too. Raw `exec` so a row in the trash
+      // counts as well: it can still be restored.
+      const othersHold = async (): Promise<boolean> =>
+        (await db.exec(`SELECT 1 AS x FROM cms_media WHERE id <> ? AND ("fileKey" = ? OR json_extract(file, '$.key') = ?) LIMIT 1`, input.id, key, key)).length > 0;
+      if (!key || !(await othersHold())) {
+        if (key) await ctx.files.delete(key);
+        await db.exec("DELETE FROM cms_media WHERE id = ?", input.id);
+      } else {
+        // Shared: THIS row goes first, then the holders are counted again. On D1 there is no
+        // single writer, so two purges of the last two holders can each see the other at the
+        // first check; checking AFTER deleting its own row means the purge whose check runs
+        // last sees no holder and deletes the object, so it never outlives every row. Here a
+        // failed object delete loses the handle (the row is gone), and is reported as the
+        // error it is, never as a takedown that happened.
+        await db.exec("DELETE FROM cms_media WHERE id = ?", input.id);
+        if (!(await othersHold())) await ctx.files.delete(key);
+      }
       markChanged(db, "cms_media");
       return { ok: true as const };
     }, { ...reviewer, ...mediaIdInput }),
@@ -7221,6 +7227,14 @@ export function createCollectionTasks(collections: readonly CollectionDef[]) {
  * they sort together under a name sort and answer only the `other` type filter. New uploads
  * are unaffected: `createMedia` writes the columns itself.
  */
+/** Whether the store speaks SQLite, where a backfill may try JSON1's `json_extract` and fall
+ * back if it is missing. Decided BEFORE any statement runs, never by catching the failure: a
+ * data migration runs inside `driver.transaction`, and on Postgres (the `postgresDialect`
+ * port) a failed statement aborts that whole transaction, which catching the error does not
+ * bring back, so the fallback would run in a dead transaction and fail the boot. SQLite
+ * rolls back only the failed statement. */
+const sqliteStore = (driver: { dialect: { placeholder(n: number): string } }): boolean => driver.dialect.placeholder(1) === "?";
+
 export const cmsMigrations: readonly DataMigration[] = [
   {
     // Fill the columns `cms_media` grew for sorting and filtering, out of the `file` JSON that
@@ -7232,7 +7246,7 @@ export const cmsMigrations: readonly DataMigration[] = [
       const d = driver.dialect;
       const t = d.id("cms_media");
       const set = (c: string, path: string) => `${d.id(c)} = json_extract(${d.id("file")}, '$.${path}')`;
-      try {
+      if (sqliteStore(driver)) try {
         // One statement for the whole table. `WHERE filename IS NULL` makes it cheap on a
         // store that has nothing to do, and keeps it off rows a later upload already filled.
         await driver.exec(
@@ -7281,7 +7295,8 @@ export const cmsMigrations: readonly DataMigration[] = [
       const id = d.id("id");
       const fileKey = d.id("fileKey");
       const key = `json_extract(${d.id("file")}, '$.key')`;
-      try {
+      // Not SQLite (Postgres): straight to the ORM walk below, see `sqliteStore`.
+      if (sqliteStore(driver)) try {
         // ONE pass: a window over the key picks the oldest row of each, where a correlated
         // "oldest row with my key" subquery was O(N²) over an expression no index covers.
         await driver.exec(
@@ -7297,10 +7312,9 @@ export const cmsMigrations: readonly DataMigration[] = [
       } catch (e) {
         // Only a store without JSON1 (see the migration above) falls back. Anything else (a
         // timeout, a limit) is a real failure: walking the rows one UPDATE at a time after it
-        // would only spend the request's query budget and fail anyway.
-        // SQLite says "no such function"; Postgres (the `postgresDialect` port) says
-        // "function json_extract(...) does not exist".
-        if (!/no such function|function .* does not exist/i.test(e instanceof Error ? e.message : String(e))) throw e;
+        // would only spend the request's query budget and fail anyway. Only SQLite gets here
+        // (`sqliteStore`), and SQLite words it "no such function".
+        if (!/no such function/i.test(e instanceof Error ? e.message : String(e))) throw e;
       }
       const rows = await db.find({ from: "cms_media", where: { fileKey: { isNull: true } }, orderBy: [{ column: "createdAt" }, { column: "id" }] });
       const taken = new Set((await db.find({ from: "cms_media", where: { fileKey: { isNull: false } }, select: ["fileKey"] })).map((r) => String(r.fileKey)));

@@ -135,6 +135,20 @@ describe("purgeMedia keeps an object another row still holds", () => {
   });
 });
 
+describe("purging the last two holders at once", () => {
+  test("the object never outlives every row, however the two interleave", async () => {
+    const { mk, call, files, adapter, driver } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    const ids = ["00000000-0000-4000-8000-0000000000e1", "00000000-0000-4000-8000-0000000000e2"];
+    for (const id of ids) {
+      await driver.exec(`INSERT INTO "cms_media" ("id", "file", "deletedAt") VALUES (?, ?, ?)`, [id, JSON.stringify(ref), new Date().toISOString()]);
+    }
+    await Promise.all(ids.map((id) => call("purgeMedia", mk(REVIEWER), { id })));
+    expect(await driver.exec(`SELECT id FROM "cms_media"`, [])).toHaveLength(0);
+    expect(await adapter.head(ref.key)).toBeNull();
+  });
+});
+
 describe("the fileKey backfill", () => {
   const backfill = cmsMigrations.find((m) => m.id === "cms:2026-11-28-media-file-key")!;
 
@@ -158,6 +172,26 @@ describe("the fileKey backfill", () => {
       ["b", null],
       ["c", "main/media/c"],
     ]);
+  });
+
+  test("on a Postgres-shaped store it never tries json_extract, and the ORM walk does the same job", async () => {
+    // A failed statement aborts a Postgres transaction for good, so the SQL path must not even
+    // be attempted there. The driver below refuses any json_extract outright.
+    const { mk, driver } = await setup();
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "createdAt") VALUES (?, ?, ?)`, ["00000000-0000-4000-8000-00000000000a", JSON.stringify({ key: "main/media/a", size: 1, contentType: "image/png" }), "2026-01-01T00:00:00.000Z"]);
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "createdAt") VALUES (?, ?, ?)`, ["00000000-0000-4000-8000-00000000000b", JSON.stringify({ key: "main/media/a", size: 1, contentType: "image/png" }), "2026-01-02T00:00:00.000Z"]);
+    const pg = {
+      ...driver,
+      dialect: { ...driver.dialect, placeholder: (n: number) => `$${n}` },
+      exec: (sql: string, params: unknown[]) => {
+        if (/json_extract/.test(sql)) throw new Error("json_extract attempted on a Postgres-shaped store");
+        return driver.exec(sql, params);
+      },
+    };
+    const ctx = { db: mk(EDITOR, true).db, driver: pg, schema: defineSchema({ ...cmsSchema }), partition: "default" };
+    await backfill.up(ctx as never);
+    const rows = await driver.exec(`SELECT "id", "fileKey" FROM "cms_media" ORDER BY "id"`, []);
+    expect(rows.map((r: any) => [r.id.slice(-1), r.fileKey])).toEqual([["a", "main/media/a"], ["b", null]]);
   });
 });
 
