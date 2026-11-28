@@ -2342,6 +2342,18 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
   // library does. `setView` is read through a ref because it closes over the current URL.
   const setViewRef = useRef(setView);
   setViewRef.current = setView;
+  /** The kind chips (overview first, when there is one), drawn where the toolbar puts them. */
+  const kindChips = (extra = "") => (
+    <div className={`flex flex-wrap items-center gap-1 ${extra}`.trim()}>
+      {overview ? <FilterChip active={onOverview} onPress={() => setView("overview")}>{overview.label()}</FilterChip> : null}
+      <FilterChip active={view === "all"} onPress={() => setKind(null)}>{t("media.kind.all")}</FilterChip>
+      {MEDIA_KINDS.map((k) => (
+        <FilterChip key={k} active={kind === k} onPress={() => setKind(kind === k ? null : k)}>
+          {t(MEDIA_KIND_KEYS[k])}
+        </FilterChip>
+      ))}
+    </div>
+  );
   const overviewProps = useMemo(
     () => ({
       recent: (k: MediaKind | null, limit: number) => api.listMedia({ limit, offset: 0, sort: "newest", kind: k ?? undefined }),
@@ -2503,7 +2515,9 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             className="mb-3"
             // The overview is SectionTabs' own "reset/overview destination": it stays pinned at
             // the start of the row while the kinds scroll sideways on a phone.
-            {...(overview ? { resetContent: overview.label(), isResetSelected: onOverview, onReset: () => setView("overview") } : {})}
+            // `resetLabel` too: SectionTabs names the reset button by it ("Reset" by default),
+            // which would announce the overview as "Reset".
+            {...(overview ? { resetContent: overview.label(), resetLabel: overview.label(), isResetSelected: onOverview, onReset: () => setView("overview") } : {})}
             tabs={[
               { key: "all", label: t("media.kind.all") },
               ...MEDIA_KINDS.map((k) => ({ key: k, label: t(MEDIA_KIND_KEYS[k]) })),
@@ -2515,6 +2529,11 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
         {/* Empty on the overview with tabs (nothing in it acts on an overview), so not drawn. */}
         {(showSearch || showFilters) && !(onOverview && MEDIA_KINDS_SHAPE === "tabs") ? (
           <div className="mb-4 flex flex-wrap items-center gap-2">
+            {/* With an overview the chips take the first line for themselves, FIRST in the DOM
+                too (so Tab reaches them first, as the eye does): the overview hides search,
+                order and tags, and chips that followed them would jump left (and up a line on
+                a phone) under the finger that pressed one. */}
+            {overview && showFilters && MEDIA_KINDS_SHAPE !== "tabs" ? kindChips("basis-full") : null}
             {/* Matches the filename AND the alt text: the only human description a media row
                 carries, so searching for "logo" finds the file somebody described as one even
                 when the upload was called `IMG_2831.png`. */}
@@ -2574,20 +2593,8 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
                     everything, said once, on the side that has the state. The overview, when the
                     deployment has one, comes first. `mediaKinds: "tabs"` draws the same entries as
                     podoba's SectionTabs, on the row above (see there). */}
-                {/* With an overview the chips take the first line of the toolbar for themselves:
-                    the overview hides search, order and tags, and chips that followed them would
-                    jump left (and up a line on a phone) under the finger that pressed one. */}
-                {MEDIA_KINDS_SHAPE === "tabs" ? null : (
-                  <div className={overview ? "order-first flex basis-full flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
-                    {overview ? <FilterChip active={onOverview} onPress={() => setView("overview")}>{overview.label()}</FilterChip> : null}
-                    <FilterChip active={view === "all"} onPress={() => setKind(null)}>{t("media.kind.all")}</FilterChip>
-                    {MEDIA_KINDS.map((k) => (
-                      <FilterChip key={k} active={kind === k} onPress={() => setKind(kind === k ? null : k)}>
-                        {t(MEDIA_KIND_KEYS[k])}
-                      </FilterChip>
-                    ))}
-                  </div>
-                )}
+                {/* With an overview the chips are drawn FIRST in the toolbar instead (see there). */}
+                {MEDIA_KINDS_SHAPE === "tabs" || overview ? null : kindChips()}
               </>
             ) : null}
           </div>
