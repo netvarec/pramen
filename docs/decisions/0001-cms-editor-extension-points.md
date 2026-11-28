@@ -80,11 +80,15 @@ the kinds as tabs instead of chips.
   from a file keep it. Overview and "All" are separate views.
 - `hideControls: ["mediaFilters"]` hides the kind control in both shapes, and with it the
   overview entry: the screen is the plain grid, as today.
-- New slot **`mediaOverview`**, export `MediaOverview` (default `null`). When present it is the
-  first entry of the kind control and the default view.
+- New slot **`mediaOverview`**, ONE export `mediaOverview: { label(): string; Component:
+  ComponentType<MediaOverviewProps> } | null` (default `null`), so a theme cannot ship the
+  component without its label and the default module has the export too. When present it is
+  the first entry of the kind control and the default view.
 - **Counts come from the server**, never from paging `listMedia` (capped at 200): new
   handlers `countMedia({ kind? })` and `countPages({ contentType?, status? })`, viewer-gated,
-  declared as `cms.counts`. Without it the overview gets no `count`.
+  declared as `cms.counts`. They aggregate through `ctx.db` (the caller's read scope) and
+  exclude the trash, so a number always matches the list it labels. Without `cms.counts` the
+  overview gets no `count`.
 
 ```ts
 export interface MediaOverviewProps {
@@ -92,14 +96,13 @@ export interface MediaOverviewProps {
   recent(kind: MediaKind | null, limit: number): Promise<Media[]>;
   count?(kind: MediaKind | null): Promise<number>;
   url(media: Media): string;
+  /** Switch to one kind's grid; `null` is the "All" view, not the overview. */
   onKind(kind: MediaKind | null): void;
   onOpen(mediaId: string): void;
   /** Bumped after an upload, an import, a trash or a restore. */
   revision: number;
 }
 ```
-
-(`overviewLabel: () => string` is the module's second export, read by the kind control.)
 
 ### X3 `mediaUpload`: confirm and queue
 
@@ -123,8 +126,13 @@ export interface MediaUploadProps {
 ```
 
 Server change for the idempotency: `createMedia` with a key that already has a row returns
-that row (`{ ...row, existing: true }`) instead of a 400, still only under the tenant's media
-prefix. No "category" input: the server has nowhere to store one, and the site drops the step.
+that row (`{ ...row, existing: true }`), still only under the tenant's media prefix, and only
+when the row is readable through `ctx.db` (the caller's read scope) and not in the trash. The
+key is not a secret (it is in every public `/media/` URL), and today's duplicate check is a raw
+query that bypasses the read ACL and sees trashed rows, so returning what it finds would hand
+a caller a row `find` would not, or report success for a file that is not in the library. In
+every other case it stays a refusal, now a 409 (was 400) so the upload queue can tell it apart.
+No "category" input: the server has nowhere to store one, and the site drops the step.
 
 ### X4 `MediaSource.frame`
 
@@ -185,8 +193,12 @@ into the `NavHooks` docs and the changelog.
   filtered for the caller: opening a page is not the right to create in it. An undeclared
   intent is dropped, never delivered.
 - Delivery is `{ name: string; seq: number }`, so the same intent twice (the create menu used
-  on a screen that already had it) is two deliveries. Block Kit: `page_load` carries
-  `intent?` (and the editor's mirror of `AdminPageInteraction`). Panels: the panel runtime
+  on a screen that already had it) is two deliveries. The admin-page route removes the intent
+  from the URL AT delivery (the same router `replace`) and keeps `{ name, seq }` in its own
+  state, so a panel that never calls `clearIntent` cannot have it redelivered by a reload;
+  `clearIntent` only drops the in-memory delivery. Block Kit: `page_load` carries
+  `intent?: string` (the name only; one `page_load` is one delivery, and no later interaction
+  carries it), mirrored in the editor's `AdminPageInteraction`. Panels: the panel runtime
   passes `intent?` and `clearIntent?`, both optional, and a panel must work without them,
   because adding props does not bump `PANEL_RUNTIME_CONTRACT`.
 - No `history.replaceState`, no `window` events: those are invisible to the router, the
