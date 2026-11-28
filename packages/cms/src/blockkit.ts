@@ -76,7 +76,7 @@ import { BadRequest, mutation, query } from "@pramen/server";
 import type { HandlerContext, JsonValue, SchemaDef } from "@pramen/server";
 import { isSafeHref, normalizeHref } from "./href";
 import { NAV_ORDER } from "./nav";
-import { isAdminPanel, type AdminPanelDef } from "./panel";
+import { ADMIN_SECTION_PARENTS, isAdminPanel, type AdminPanelDef, type AdminSectionDef } from "./panel";
 
 // --- the block/element vocabulary ------------------------------------------------------
 
@@ -233,6 +233,9 @@ export interface AdminPageDef<S extends SchemaDef = SchemaDef> {
    * "the finance screen is admin-only while the dispatch screen is not" is the ordinary
    * case. Enforced in the handler, before `render` runs. */
   readonly roles?: readonly string[];
+  /** Show it as a section (a tab) under a parent screen too, e.g. `{ contentType: "page" }`.
+   * See `AdminSectionDef`. */
+  readonly section?: AdminSectionDef;
   /** Build the page. An ordinary handler body: `ctx.db` is the caller's, ACL and all. */
   render(ctx: HandlerContext<S>, interaction: AdminPageInteraction): Promise<AdminPageResponse> | AdminPageResponse;
 }
@@ -279,6 +282,8 @@ export interface AdminPageMeta {
   /** `"blocks"` (Block Kit, rendered from this response) or `"panel"` (a component the
    * deployment's panel bundle registered under this slug). */
   kind: AdminPageKind;
+  /** Where it also appears as a section, as declared. Absent when it declares none. */
+  section?: { contentType: string };
 }
 
 /** Validate a registry at boot: slugs are unique and routable, and every screen can be
@@ -302,7 +307,21 @@ export function validateAdminPages(pages: readonly AdminScreenDef[]): void {
     // than relaxed for everyone: "no render function" stays a boot error for a Block Kit
     // page, which is the one it was written to catch.
     if (!isAdminPanel(p) && typeof p.render !== "function") throw new Error(`pramen/cms: admin page '${p.slug}' has no render function`);
+    if (p.section !== undefined) validateSection(p.slug, p.section);
   }
+}
+
+/** A section names exactly one parent, by a known key, with a non-empty slug. Checked at boot
+ * because a typo here does not fail anywhere visible: the screen would simply stay in the main
+ * nav, as it does for a parent that is not rendered. */
+function validateSection(slug: string, section: unknown): void {
+  const s = asObj(section);
+  const keys = Object.keys(s);
+  if (keys.length !== 1 || !(ADMIN_SECTION_PARENTS as readonly string[]).includes(keys[0]!)) {
+    throw new Error(`pramen/cms: admin page '${slug}' section must name exactly one parent (${ADMIN_SECTION_PARENTS.join(", ")}), got ${JSON.stringify(section)}`);
+  }
+  const value = s[keys[0]!];
+  if (typeof value !== "string" || value.trim() === "") throw new Error(`pramen/cms: admin page '${slug}' section.${keys[0]} must be a non-empty slug`);
 }
 
 const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -345,7 +364,7 @@ export function createAdminPageHandlers(pages: readonly AdminScreenDef[], opts: 
     listAdminPages: query((ctx): AdminPageMeta[] =>
       pages
         .filter((p) => mayOpen(ctx, p))
-        .map((p) => ({ slug: p.slug, label: p.label, icon: p.icon, navOrder: p.navOrder ?? NAV_ORDER.adminPages, kind: isAdminPanel(p) ? "panel" : "blocks" })),
+        .map((p) => ({ slug: p.slug, label: p.label, icon: p.icon, navOrder: p.navOrder ?? NAV_ORDER.adminPages, kind: isAdminPanel(p) ? "panel" : "blocks", ...(p.section ? { section: { contentType: p.section.contentType } } : {}) })),
     ),
 
     /**

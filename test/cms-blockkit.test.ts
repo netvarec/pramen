@@ -58,6 +58,24 @@ describe("the registry", () => {
   test("the registry is validated at handler-construction time, not on first open", () => {
     expect(() => createAdminPageHandlers([page(), page()])).toThrow(/duplicate/);
   });
+
+  test("a section names exactly one known parent with a slug", () => {
+    expect(() => validateAdminPages([page({ section: { contentType: "page" } })])).not.toThrow();
+    expect(() => validateAdminPages([page({ section: {} as never })])).toThrow(/exactly one parent/);
+    expect(() => validateAdminPages([page({ section: { collection: "x" } as never })])).toThrow(/exactly one parent/);
+    expect(() => validateAdminPages([page({ section: { contentType: "page", collection: "x" } as never })])).toThrow(/exactly one parent/);
+    expect(() => validateAdminPages([page({ section: { contentType: " " } })])).toThrow(/non-empty slug/);
+  });
+});
+
+describe("sections", () => {
+  test("the listing carries a declared section, and nothing for a page without one", () => {
+    const h = H(page({ section: { contentType: "page" } }), adminPage("finance", { label: "Finance", render: () => ({ blocks: [] }) }));
+    const [dispatch, finance] = h.listAdminPages.run(ctxAs("editor"));
+    expect(dispatch!.section).toEqual({ contentType: "page" });
+    expect(finance!.section).toBeUndefined();
+    expect("section" in finance!).toBe(false);
+  });
 });
 
 describe("who sees and who may open", () => {

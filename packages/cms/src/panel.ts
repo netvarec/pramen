@@ -73,7 +73,27 @@ export interface AdminPanelDef {
    * browser, so every call it makes is an ordinary RPC under the caller's own identity and
    * ACL; this list decides who is shown the screen, not what the screen may do. */
   readonly roles?: readonly string[];
+  /** Show it as a section (a tab) under a parent screen too. See {@link AdminSectionDef}. */
+  readonly section?: AdminSectionDef;
 }
+
+/**
+ * Where a custom screen ALSO appears as a section, a tab under a parent screen
+ * (docs/decisions/0001, X5): `{ contentType: "page" }` puts it under that content type's page
+ * list, beside the status tabs, labelled with the screen's own `label`.
+ *
+ * Exactly one parent key, so a later parent kind (`{ collection }`) is an addition rather than
+ * a change. The parent is DATA (a content type can be renamed or deleted, and its list exists
+ * only on a deployment split by type), so the editor keeps the screen in the main nav whenever
+ * the parent is not rendered; the section is never the only way in.
+ */
+export interface AdminSectionDef {
+  /** The slug of the content type whose page list carries the section. */
+  readonly contentType: string;
+}
+
+/** The parent keys a section may name. One per section; see {@link AdminSectionDef}. */
+export const ADMIN_SECTION_PARENTS = ["contentType"] as const;
 
 /**
  * Declare a custom admin panel. Spread the result into `createAdminPageHandlers` alongside

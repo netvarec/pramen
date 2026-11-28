@@ -16,6 +16,11 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **`section` on `adminPage()` and `adminPanel()` (`@pramen/cms`; docs/decisions/0001, X5).**
+  `section: { contentType: "page" }` declares that a custom screen also appears as a tab under
+  that content type's page list. Validated at boot (exactly one known parent key, a non-empty
+  slug) and returned by `listAdminPages`. Server half only: the editor renders it in a
+  follow-up, and until then nothing changes on screen.
 - **`MediaSource.frame` (`@pramen/cms-editor`; docs/decisions/0001, X4).** `"own"` renders a
   media source's `Browser` on the Media screen without the editor's dialog, for a source with its
   own surface; it then owns closing and calls `onCancel`. A throwing own-frame source shows its
