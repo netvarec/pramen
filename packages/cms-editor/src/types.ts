@@ -234,6 +234,9 @@ export interface CmsCapabilities {
    * `pagesByType`, same failure without it: an older server ignores the argument, so a
    * status tab would show every status under a heading claiming one. */
   pagesByStatus: boolean;
+  /** The server has `duplicatePage` (a whole-page copy in one call, always a draft, shared
+   * blocks stay shared). An older server answers it with a 404. */
+  pageDuplication: boolean;
   /** The server has the site-furniture handlers (menus, redirects, taxonomies, widget
    * areas). Declared, not probed: an older server answers `listMenus` with a 404 like any
    * unknown handler, and a nav section whose every screen fails is worse than no section. */
@@ -314,6 +317,7 @@ export const DEFAULT_CAPABILITIES: CmsCapabilities = {
   multilingual: false,
   pagesByType: false,
   pagesByStatus: false,
+  pageDuplication: false,
   siteFurniture: false,
   codeDefinedTypes: false,
   typeDeletion: false,

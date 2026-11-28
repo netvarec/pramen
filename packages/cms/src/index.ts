@@ -4920,6 +4920,148 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       },
     }),
 
+    /** Duplicate a page under a new title and slug, in the source's locale. ONE handler so
+     * the copy is one transaction on the DO: built from the editor's existing RPCs it took
+     * five or more calls (create, strip the scaffolded defaults, re-add each block, SEO,
+     * terms), and a failure halfway left a half-copied draft behind.
+     *
+     * What the copy is:
+     * - Always a DRAFT, never a publication: no revision pointer, no publish/schedule stamps,
+     *   and its own translation group (it is a new logical page, not a locale of the source).
+     * - The source's `fields`, SEO columns and taxonomy terms, as stored. NOT `canonicalUrl`:
+     *   a copied canonical would declare the source the canonical page of the copy.
+     * - The source's placements, region and position for region and position. A SHARED
+     *   placement (or one of a reusable block) stays shared: the copy places the SAME block,
+     *   with its overrides, so editing that block still updates every page using it. Any
+     *   other block is copied into a new, independent block, its stored fields copied raw
+     *   (media as ids), so editing the copy never touches the source.
+     * - NOT the content type's default blocks: the copy mirrors the source, it is not a new
+     *   page of that type.
+     * - The source's placements even where its content type has since NARROWED a region's
+     *   allowed block types (deliberately no `assertRegionAllows` here, unlike `addBlock` and
+     *   the default blocks of `createPage`). The source renders those blocks today, and a
+     *   copy is expected to look like it; refusing would make such a page impossible to
+     *   duplicate until someone edits the source, and dropping them would be a silently
+     *   shorter copy. The editor treats the copy exactly as it treats the source.
+     *
+     * Read through the caller's ACL with EXPLICIT column lists: a trashed or unreadable
+     * source is a 404, a column the caller may not read on any row it copies (including one
+     * readable only on OTHER rows, through a per-row grant) is a 403, not a null copied into
+     * the new page, and a placement whose block the caller cannot read is a 409, never a
+     * silently shorter copy. Every read and check runs before the first write. On the D1
+     * store a mutation is not one transaction (each statement commits alone), so a write
+     * failure there deletes what this call already created before the error propagates; on
+     * the DO the rollback does that anyway. */
+    duplicatePage: mutation(async (ctx, input: { pageId: string; title: string; slug: string }) => {
+      const db = cdb(ctx);
+      // Explicit `select`s throughout: under a field-restricted read grant an unnamed column
+      // is simply absent, and `?? null` would copy it as empty. Named, a column no row in
+      // scope may read is a 403 from the engine. That is not enough on its own: a column
+      // readable only PER ROW (merged policies, a cell `when`, a `fieldsFn`) passes that
+      // check and is then stripped from the rows where it is not readable. So every row
+      // read below must also CARRY each selected key (a readable NULL is present as null).
+      const whole = (table: string, select: readonly string[], list: readonly Record<string, unknown>[]) => {
+        for (const row of list) {
+          for (const k of select) {
+            if (!(k in row)) throw new Forbidden(`a ${table} column on the source page is not readable, so it cannot be copied whole`);
+          }
+        }
+        return list;
+      };
+      const pageCols = ["id", "typeId", "locale", "fields", "metaTitle", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData"] as const;
+      const rows = whole("cms_pages", pageCols, await db.find({ from: "cms_pages", where: { id: input.pageId }, limit: 1, select: [...pageCols] }));
+      const src = rows[0];
+      if (!src) throw notFound("page");
+      const locale = String(src.locale ?? defaultLocale);
+      assertSlugAllowed(input.slug);
+      await assertSlugFree(db, input.slug, locale);
+
+      const placementCols = ["id", "blockId", "region", "position", "isShared", "overrides"] as const;
+      const placements = whole("cms_page_blocks", placementCols, await db.find({
+        from: "cms_page_blocks",
+        where: { pageId: String(src.id) },
+        orderBy: { column: "position" },
+        select: [...placementCols],
+      }));
+      const blockIds = [...new Set(placements.map((p) => String(p.blockId)))];
+      // In chunks: each id is a bound parameter, and D1 allows about 100 per statement.
+      const blockById = new Map<string, Record<string, unknown>>();
+      for (let i = 0; i < blockIds.length; i += 50) {
+        const chunk = blockIds.slice(i, i + 50);
+        const blockCols = ["id", "typeId", "title", "fields", "isReusable"] as const;
+        const found = whole("cms_blocks", blockCols, await db.find({ from: "cms_blocks", where: { id: { in: chunk } }, select: [...blockCols] }));
+        for (const b of found) blockById.set(String(b.id), b);
+      }
+      for (const id of blockIds) {
+        if (!blockById.has(id)) throw new Conflict("a block on the source page could not be read, so it cannot be copied whole");
+      }
+      const termCols = ["id", "termId"] as const;
+      const terms = whole("cms_page_terms", termCols, await db.find({ from: "cms_page_terms", where: { pageId: String(src.id) }, select: [...termCols] }));
+
+      const created: { table: string; id: string }[] = [];
+      const insert = async (table: string, row: Record<string, unknown>) => {
+        const out = await db.insert(table as never, row as never) as Record<string, unknown>;
+        created.push({ table, id: String(out.id) });
+        return out;
+      };
+      try {
+        const copy = await insert("cms_pages", {
+          typeId: src.typeId,
+          title: input.title,
+          slug: input.slug,
+          locale,
+          status: "draft",
+          fields: src.fields ?? {},
+          metaTitle: src.metaTitle ?? null,
+          metaDescription: src.metaDescription ?? null,
+          robots: src.robots ?? null,
+          ogTitle: src.ogTitle ?? null,
+          ogDescription: src.ogDescription ?? null,
+          ogImage: src.ogImage ?? null,
+          structuredData: src.structuredData ?? null,
+        });
+        for (const p of placements) {
+          const block = blockById.get(String(p.blockId))!;
+          const shared = p.isShared === true || p.isShared === 1 || block.isReusable === true || block.isReusable === 1;
+          const blockId = shared
+            ? String(block.id)
+            : String((await insert("cms_blocks", { typeId: block.typeId, title: block.title ?? null, fields: block.fields ?? {}, isReusable: false })).id);
+          await insert("cms_page_blocks", {
+            pageId: copy.id,
+            blockId,
+            region: p.region,
+            position: p.position,
+            isShared: shared,
+            overrides: shared ? (p.overrides ?? null) : null,
+          });
+        }
+        for (const t of terms) await insert("cms_page_terms", { pageId: copy.id, termId: t.termId });
+        await writeAudit(db, { pageId: String(copy.id), action: "duplicate", to: "draft", actor: actorOf(ctx), note: `copied from page ${String(src.id)}` });
+        return copy;
+      } catch (e) {
+        // D1 only in effect (see above): undo in reverse, children before the page. A failed
+        // undo must not mask the error that caused it, but it must not vanish either: what
+        // could not be removed is logged by table and id, so the leftover can be found.
+        const leftover: string[] = [];
+        for (const c of created.reverse()) {
+          try { await db.exec(`DELETE FROM ${c.table} WHERE id = ?`, c.id); } catch { leftover.push(`${c.table}:${c.id}`); }
+        }
+        if (leftover.length) {
+          console.error(`@pramen/cms: duplicatePage of page ${String(src.id)} failed and its cleanup could not remove: ${leftover.join(", ")}`);
+        }
+        throw e;
+      }
+    }, {
+      ...editor,
+      input: (raw): { pageId: string; title: string; slug: string } => {
+        const o = asObj(raw);
+        for (const k of ["pageId", "title", "slug"] as const) {
+          if (typeof o[k] !== "string" || (o[k] as string).trim() === "") throw new BadRequest("pageId, title and slug are required");
+        }
+        return o as never;
+      },
+    }),
+
     /** List all locales of a page (the translation group), including the page itself. */
     listTranslations: query(async (ctx, input: { pageId: string }) => {
       const db = cdb(ctx);
@@ -4962,6 +5104,9 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // passes the unknown key through and answers with every status, so a status tab
       // trusting it would list drafts under "Published". Absent ⇒ no server-side status tabs.
       pagesByStatus: true as const,
+      // `duplicatePage` exists. An older server answers it with a 404, so a Duplicate action
+      // there would be one that always fails. Absent ⇒ no Duplicate action.
+      pageDuplication: true as const,
       // Same kind of declaration as `pagesByType`, for the same reason: an OLDER server has
       // no menu/redirect/taxonomy/widget handlers at all, and a nav section whose every
       // screen 404s is worse than one that is absent. Fails closed by being absent there.
