@@ -16,7 +16,7 @@
 // currently on screen, and the two drift the first time a render depends on data that moved.
 
 import { Button, Heading, TableBody, TableCell, TableHead, TableHeaderCell, TableRoot, TableRow, TableScroll } from "@podoba/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "./api";
 import { ChartBlockView } from "./chart";
 import { CONTROL } from "./fields";
@@ -40,7 +40,7 @@ interface Fired {
 
 /** `titled: false` when the screen is a SECTION under a content type's list (X5): the list's
  * header and tabs already name it, and a second `<h1>` would repeat the label. */
-export function AdminPageView({ api, slug, label, titled = true, onError }: { api: Api; slug: string; label: string; titled?: boolean; onError: (s: string) => void }) {
+export function AdminPageView({ api, slug, label, titled = true, intent = null, onError }: { api: Api; slug: string; label: string; titled?: boolean; intent?: { name: string; seq: number } | null; onError: (s: string) => void }) {
   const { t } = useI18n();
   const [res, setRes] = useState<AdminPageResponse | null>(null);
   /**
@@ -63,12 +63,17 @@ export function AdminPageView({ api, slug, label, titled = true, onError }: { ap
   const [failed, setFailed] = useState(false);
   const [toast, setToast] = useState<AdminPageResponse["toast"] | null>(null);
 
+  // Only the newest request may land: an intent delivery re-sends `page_load` right after the
+  // first one, and a slower first answer must not overwrite the page the intent opened.
+  const latest = useRef(0);
   const send = useCallback(
-    async (fired?: Fired) => {
+    async (fired?: Fired, intentName?: string) => {
+      const mine = ++latest.current;
       setBusy(true);
       setFailed(false);
       try {
-        const next = await api.adminPageInteract({ page: slug, type: fired?.type ?? "page_load", ...(fired ?? {}) });
+        const next = await api.adminPageInteract({ page: slug, type: fired?.type ?? "page_load", ...(fired ?? {}), ...(!fired && intentName ? { intent: intentName } : {}) });
+        if (mine !== latest.current) return;
         setRes(next);
         setValues(seedValues(next.blocks));
         setToast(next.toast ?? null);
@@ -85,7 +90,11 @@ export function AdminPageView({ api, slug, label, titled = true, onError }: { ap
     [api, slug, onError],
   );
 
-  useEffect(() => { void send(); }, [send]);
+  // A `page_load` on mount, and again with the intent for each delivery (docs/decisions/0001,
+  // X7); the server passes it to `render` as `interaction.intent`.
+  const intentSeq = intent?.seq ?? 0;
+  const intentName = intent?.name;
+  useEffect(() => { void send(undefined, intentName); }, [send, intentSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Toasts are transient by definition. Cleared on a timer rather than on the next
   // interaction so a page that ends in a save does not leave "Saved" sitting there until

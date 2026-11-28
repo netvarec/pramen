@@ -77,6 +77,18 @@ export interface PanelProps {
   basePath: string;
   theme: "light" | "dark";
   setError: (message: string) => void;
+  /**
+   * The intent the panel was opened with (`?intent=<name>`, docs/decisions/0001, X7), when the
+   * panel declares it (`adminPanel(slug, { intents })`) and the caller may use it; `seq` grows
+   * with each delivery, so the same intent twice is two deliveries. Already cleared from the
+   * URL, so a reload does not repeat it.
+   *
+   * OPTIONAL, and a panel must work without it: adding props does not bump
+   * `PANEL_RUNTIME_CONTRACT`, so a panel can run on an older editor that never sends one.
+   */
+  intent?: { name: string; seq: number } | null;
+  /** Mark the delivery handled (drops it from the editor's memory). Optional, like `intent`. */
+  clearIntent?: () => void;
 }
 
 // --- the runtime contract ----------------------------------------------------------------

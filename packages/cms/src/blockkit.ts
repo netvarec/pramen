@@ -76,7 +76,7 @@ import { BadRequest, mutation, query } from "@pramen/server";
 import type { HandlerContext, JsonValue, SchemaDef } from "@pramen/server";
 import { isSafeHref, normalizeHref } from "./href";
 import { NAV_ORDER } from "./nav";
-import { ADMIN_SECTION_PARENTS, isAdminPanel, type AdminPanelDef, type AdminSectionDef } from "./panel";
+import { ADMIN_SECTION_PARENTS, isAdminPanel, type AdminIntentDef, type AdminPanelDef, type AdminSectionDef } from "./panel";
 
 // --- the block/element vocabulary ------------------------------------------------------
 
@@ -184,6 +184,10 @@ export interface AdminPageInteraction {
   value?: JsonValue;
   /** `form_submit`: `action_id` -> the input's value. */
   values?: Record<string, JsonValue>;
+  /** `page_load` only: the intent the page was opened with (`?intent=<name>`), when the page
+   * declares it and the caller may use it; otherwise absent. One `page_load` is one delivery;
+   * later interactions never carry it. */
+  intent?: string;
 }
 
 /** What a page answers with. The WHOLE page is re-rendered on every interaction. There is
@@ -236,6 +240,9 @@ export interface AdminPageDef<S extends SchemaDef = SchemaDef> {
   /** Show it as a section (a tab) under a parent screen too, e.g. `{ contentType: "page" }`.
    * See `AdminSectionDef`. */
   readonly section?: AdminSectionDef;
+  /** Intents this page accepts (`?intent=<name>`), e.g. `{ create: { label: "New event" } }`.
+   * The editor delivers one as `interaction.intent` on `page_load`. See `AdminIntentDef`. */
+  readonly intents?: Readonly<Record<string, AdminIntentDef>>;
   /** Build the page. An ordinary handler body: `ctx.db` is the caller's, ACL and all. */
   render(ctx: HandlerContext<S>, interaction: AdminPageInteraction): Promise<AdminPageResponse> | AdminPageResponse;
 }
@@ -284,6 +291,9 @@ export interface AdminPageMeta {
   kind: AdminPageKind;
   /** Where it also appears as a section, as declared. Absent when it declares none. */
   section?: AdminSectionDef;
+  /** The intents THIS caller may use on the screen (already filtered by each intent's roles),
+   * for a create menu. Absent when there are none. */
+  intents?: { name: string; label: string }[];
 }
 
 /** Validate a registry at boot: slugs are unique and routable, and every screen can be
@@ -308,6 +318,10 @@ export function validateAdminPages(pages: readonly AdminScreenDef[]): void {
     // page, which is the one it was written to catch.
     if (!isAdminPanel(p) && typeof p.render !== "function") throw new Error(`pramen/cms: admin page '${p.slug}' has no render function`);
     if (p.section !== undefined) validateSection(p.slug, p.section);
+    for (const [name, intent] of Object.entries(p.intents ?? {})) {
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(name)) throw new Error(`pramen/cms: admin page '${p.slug}' intent '${name}' must be a short lowercase name (letters, digits, hyphens), since it travels as ?intent=${name}`);
+      if (typeof intent?.label !== "string" || intent.label.trim() === "") throw new Error(`pramen/cms: admin page '${p.slug}' intent '${name}' has an empty label, so a create menu would list an unnamed entry`);
+    }
   }
 }
 
@@ -357,6 +371,12 @@ export function createAdminPageHandlers(pages: readonly AdminScreenDef[], opts: 
   const bySlug = new Map(pages.map((p) => [p.slug, p]));
   const rolesFor = (p: AdminScreenDef): readonly string[] => p.roles ?? defaultRoles;
   const mayOpen = (ctx: HandlerContext, p: AdminScreenDef): boolean => held(ctx).some((r) => rolesFor(p).includes(r));
+  /** The intents this caller may use on a screen they may open: each by its own roles, else
+   * the screen's. */
+  const intentsFor = (ctx: HandlerContext, p: AdminScreenDef): { name: string; label: string }[] =>
+    Object.entries(p.intents ?? {})
+      .filter(([, d]) => held(ctx).some((r) => (d.roles ?? rolesFor(p)).includes(r)))
+      .map(([name, d]) => ({ name, label: d.label }));
 
   return {
     /** The screens THIS caller may open, Block Kit pages and panels alike. Filtered rather
@@ -369,7 +389,10 @@ export function createAdminPageHandlers(pages: readonly AdminScreenDef[], opts: 
     listAdminPages: query((ctx): AdminPageMeta[] =>
       pages
         .filter((p) => mayOpen(ctx, p))
-        .map((p) => ({ slug: p.slug, label: p.label, icon: p.icon, navOrder: p.navOrder ?? NAV_ORDER.adminPages, kind: isAdminPanel(p) ? "panel" : "blocks", ...(p.section ? { section: { ...p.section } } : {}) })),
+        .map((p) => {
+          const intents = intentsFor(ctx, p);
+          return { slug: p.slug, label: p.label, icon: p.icon, navOrder: p.navOrder ?? NAV_ORDER.adminPages, kind: isAdminPanel(p) ? "panel" : "blocks", ...(p.section ? { section: { ...p.section } } : {}), ...(intents.length ? { intents } : {}) };
+        }),
     ),
 
     /**
@@ -394,6 +417,11 @@ export function createAdminPageHandlers(pages: readonly AdminScreenDef[], opts: 
       // wired the call looking for a registration mistake that is not there. It is a client
       // bug: the editor routes a panel to its component and never calls this.
       if (isAdminPanel(page)) throw new BadRequest(`admin page '${input.page}' is a panel: it renders in the browser and has no server-side render`);
+      // An intent reaches `render` only on `page_load`, and only one this page declares and
+      // this caller may use; anything else is dropped, never delivered.
+      if (input.intent !== undefined && (input.type !== "page_load" || !intentsFor(ctx, page).some((i) => i.name === input.intent))) {
+        delete input.intent;
+      }
       const res = await page.render(ctx, input);
       return normalizeAdminResponse(res);
     }, {
@@ -411,6 +439,7 @@ export function createAdminPageHandlers(pages: readonly AdminScreenDef[], opts: 
           if (o.values === null || typeof o.values !== "object" || Array.isArray(o.values)) throw new BadRequest("values must be an object");
           out.values = o.values as Record<string, JsonValue>;
         }
+        if (typeof o.intent === "string" && o.intent !== "") out.intent = o.intent;
         return out;
       },
     }),

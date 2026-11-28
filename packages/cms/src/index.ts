@@ -1465,7 +1465,7 @@ export type {
 /** Custom admin PANELS: a project's own React screen inside the editor's chrome, for the
  * screens a server-driven vocabulary cannot carry. See `./panel`. */
 export { ADMIN_SECTION_PARENTS, adminPanel, isAdminPanel } from "./panel";
-export type { AdminPanelDef, AdminSectionDef } from "./panel";
+export type { AdminIntentDef, AdminPanelDef, AdminSectionDef } from "./panel";
 
 /**
  * Columns this package wrote in the pre-ISO space form that the SCHEMA cannot identify.

@@ -13,8 +13,9 @@
 // route, a second nav band and a slug that could mean two things.
 
 import { createPage, useNavigate, useRouter } from "@buzola/router";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useApp } from "../app-context";
+import { useIntent } from "../intents";
 import { useI18n } from "../i18n";
 import { AdminPageView } from "../blockkit";
 import { Notice, pagesHidden, splitsByType } from "../components";
@@ -29,7 +30,7 @@ export default createPage()
   .params({ slug: "string" })
   .route("/apps/:slug")
   .render(function AdminPageRoute({ params }) {
-    const { api, adminPages, adminPagesReady, contentTypes, cms, setError } = useApp();
+    const { api, adminPages, adminPagesReady, contentTypes, contentTypesFailed, cms, setError } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
     const { t } = useI18n();
@@ -47,6 +48,17 @@ export default createPage()
       const hash = typeof window === "undefined" ? "" : window.location.hash;
       router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}${hash}`, { replace: true });
     }, [asSection, parent, def?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
+    // `?intent=<name>` (docs/decisions/0001, X7): delivered only when the screen declares it
+    // for this caller (the server already filtered `intents`), and only once the list is in, so
+    // a deep link does not lose its intent to a still-loading list. Cleared from the URL at
+    // delivery; `seq` makes the same intent twice two deliveries. While the screen redirects to
+    // its section it WAITS, and so it does while a screen that declares a section cannot yet
+    // tell (the content types are still loading): the redirect carries the query along, and
+    // the section's address delivers it.
+    const [delivered, setDelivered] = useState<{ name: string; seq: number } | null>(null);
+    const seq = useRef(0);
+    const sectionUndecided = def?.section !== undefined && contentTypes === null && !contentTypesFailed;
+    useIntent((def?.intents ?? []).map((i) => i.name), (name) => setDelivered({ name, seq: ++seq.current }), adminPagesReady && !asSection && !sectionUndecided ? true : "pending");
     if (asSection) return <Notice>{t("common.loading")}</Notice>;
 
     // `listAdminPages` is role-FILTERED server-side, so an absent slug means either "still
@@ -59,11 +71,11 @@ export default createPage()
         </Notice>
       );
     }
-    if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} />;
+    if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} intent={delivered} clearIntent={() => setDelivered(null)} />;
     // Keyed on the slug so switching between two pages REMOUNTS the view: buzola renders the
     // same component instance across a params-only change, and the blocks, the form values
     // and any toast all belong to one page.
-    return <AdminPageView api={api} key={def.slug} slug={def.slug} label={def.label} onError={setError} />;
+    return <AdminPageView api={api} key={def.slug} slug={def.slug} label={def.label} intent={delivered} onError={setError} />;
   });
 
 /**
@@ -75,7 +87,7 @@ export default createPage()
  * work: the route can mount before the bundle has finished loading, and re-renders when it
  * has, instead of deciding once and being wrong forever.
  */
-export function PanelRoute({ slug }: { slug: string }) {
+export function PanelRoute({ slug, intent = null, clearIntent }: { slug: string; intent?: { name: string; seq: number } | null; clearIntent?: () => void }) {
   const { api, setError } = useApp();
   const theme = useTheme();
   const { t } = useI18n();
@@ -114,7 +126,7 @@ export function PanelRoute({ slug }: { slug: string }) {
     );
   }
 
-  const props: PanelProps = { api, basePath, theme, setError };
+  const props: PanelProps = { api, basePath, theme, setError, intent, clearIntent };
   // Keyed on the slug for the same reason a Block Kit page is: buzola keeps one component
   // instance across a params-only change, and a panel's state belongs to its own screen.
   //
