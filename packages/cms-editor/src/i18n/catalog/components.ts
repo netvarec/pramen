@@ -24,6 +24,10 @@ export const en = {
   /** Accessible name of a page row's menu. */
   "pages.rowActions": "Page actions",
   "pages.action.open": "Open",
+  "pages.action.settings": "Settings",
+  /** The page settings dialog's title. */
+  "pages.settings.title": "Settings of “{title}”",
+  "pages.settings.missing": "This page no longer exists.",
   "pages.action.duplicate": "Duplicate",
   "pages.action.archive": "Archive",
   "pages.duplicate.title": "Duplicate page",
@@ -320,6 +324,9 @@ export const cs: Translation<typeof en> = {
   "pages.showAll": "Zobrazit vše",
   "pages.rowActions": "Akce stránky",
   "pages.action.open": "Otevřít",
+  "pages.action.settings": "Nastavení",
+  "pages.settings.title": "Nastavení stránky „{title}“",
+  "pages.settings.missing": "Tato stránka už neexistuje.",
   "pages.action.duplicate": "Duplikovat",
   "pages.action.archive": "Archivovat",
   "pages.duplicate.title": "Duplikovat stránku",

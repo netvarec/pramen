@@ -32,16 +32,16 @@ describe("status tabs", () => {
 });
 
 describe("row menu", () => {
-  test("anyone who can see the list can open a page", () => {
-    expect(pageRowActionIds({ status: "draft" }, false, true)).toEqual(["open"]);
+  test("anyone who can see the list can open a page and its settings", () => {
+    expect(pageRowActionIds({ status: "draft" }, false, true)).toEqual(["open", "settings"]);
   });
 
   test("an author may duplicate (on a server that can) and archive", () => {
-    expect(pageRowActionIds({ status: "published" }, true, true)).toEqual(["open", "duplicate", "archive"]);
-    expect(pageRowActionIds({ status: "published" }, true, false)).toEqual(["open", "archive"]);
+    expect(pageRowActionIds({ status: "published" }, true, true)).toEqual(["open", "settings", "duplicate", "archive"]);
+    expect(pageRowActionIds({ status: "published" }, true, false)).toEqual(["open", "settings", "archive"]);
   });
 
   test("an archived page offers no Archive", () => {
-    expect(pageRowActionIds({ status: "archived" }, true, true)).toEqual(["open", "duplicate"]);
+    expect(pageRowActionIds({ status: "archived" }, true, true)).toEqual(["open", "settings", "duplicate"]);
   });
 });

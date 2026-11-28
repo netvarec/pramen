@@ -367,12 +367,14 @@ export function statusFilter(tab: PageStatusTab): string[] | undefined {
   return statuses ? [...statuses] : undefined;
 }
 
-/** What a page row's menu offers. Duplicate and Archive need an author (`canEdit`) and, for
- * Duplicate, a server that has `duplicatePage` (`cms.pageDuplication`); Archive is pointless
- * on an archived page. */
-export function pageRowActionIds(page: Pick<Page, "status">, canEdit: boolean, pageDuplication: boolean): ("open" | "duplicate" | "archive")[] {
+/** What a page row's menu offers. Open and Settings for everyone who sees the list (the
+ * editor's inspector shows the same panels to them). Duplicate and Archive need an author
+ * (`canEdit`) and, for Duplicate, a server that has `duplicatePage` (`cms.pageDuplication`);
+ * Archive is pointless on an archived page. */
+export function pageRowActionIds(page: Pick<Page, "status">, canEdit: boolean, pageDuplication: boolean): ("open" | "settings" | "duplicate" | "archive")[] {
   return [
     "open",
+    "settings",
     ...(canEdit && pageDuplication ? (["duplicate"] as const) : []),
     ...(canEdit && page.status !== "archived" ? (["archive"] as const) : []),
   ];
@@ -390,6 +392,9 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   const setTab = (next: PageStatusTab) => router.navigate(next === "all" ? pathname : `${pathname}?status=${next}`, { replace: true });
   const [duplicating, setDuplicating] = useState<Page | null>(null);
   const [archiving, setArchiving] = useState<Page | null>(null);
+  const [settingsFor, setSettingsFor] = useState<Page | null>(null);
+  // A title or slug saved in the dialog changes the row: reload when it closes, not per save.
+  const [settingsChanged, setSettingsChanged] = useState(false);
   // Whose words the list uses: its own type's, or on the pooled list the ONE type there is.
   // A single-type deployment lists its pages pooled at `/`, and it is exactly the deployment
   // that would otherwise never see the labels it declared.
@@ -473,7 +478,7 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
                   id: "page",
                   items: pageRowActionIds(p, canEdit, pageDuplication)
                     .filter((id) => id !== "archive")
-                    .map((id) => ({ id, label: t(`pages.action.${id}`), onSelect: () => (id === "open" ? onOpen(p) : setDuplicating(p)) })),
+                    .map((id) => ({ id, label: t(`pages.action.${id}`), onSelect: () => (id === "open" ? onOpen(p) : id === "settings" ? setSettingsFor(p) : setDuplicating(p)) })),
                 },
                 ...(pageRowActionIds(p, canEdit, pageDuplication).includes("archive")
                   ? [{ id: "retire", items: [{ id: "archive", label: t("pages.action.archive"), destructive: true, onSelect: () => setArchiving(p) }] }]
@@ -505,6 +510,14 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
           source={duplicating}
           onClose={() => setDuplicating(null)}
           onCreated={(copy) => { setDuplicating(null); list.reload(); onOpen(copy); }}
+        />
+      ) : null}
+      {settingsFor ? (
+        <PageSettingsDialog
+          api={api}
+          pageId={settingsFor.id}
+          onChanged={() => setSettingsChanged(true)}
+          onClose={() => { setSettingsFor(null); if (settingsChanged) { setSettingsChanged(false); list.reload(); } }}
         />
       ) : null}
       {archiving ? (
@@ -1181,7 +1194,6 @@ export function PageEditor({ api, page, blockTypes, tab, onTab, onBack, backLabe
   onChange: (p: Page) => void;
   registerGuard: (fn: (() => boolean) | null) => void;
 }) {
-  const { cms: { multilingual, siteFurniture, canEdit } } = useApp();
   const { t } = useI18n();
   // The detail crumb is the page's title. It was deliberately NOT published while the sticky
   // toolbar carried the title (that put it in the app bar 40px above where the toolbar already
@@ -1488,26 +1500,7 @@ export function PageEditor({ api, page, blockTypes, tab, onTab, onBack, backLabe
       </div>
 
       <aside className={`sticky ${BELOW_PAGE_TOOLBAR} ${INSPECTOR_MAX_H} overflow-auto rounded-panel border border-border bg-surface-card p-5`}>
-        {/* A real tab strip, not five ghost buttons that read as filter chips: the selected
-            one is underlined and Capitalised, so which panel you are in is visible without
-            comparing background tints. */}
-        <div className="-mt-1 mb-4 flex gap-1 border-b border-border">
-          {visibleTabs(multilingual, siteFurniture).map((name) => (
-            <button
-              key={name}
-              type="button"
-              className={`-mb-px border-b-2 px-2 pb-2 pt-1 text-sm ${tab === name ? "border-fg font-medium text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
-              onClick={() => onTab(name)}
-            >
-              {t(INSPECTOR_TAB_KEYS[name])}
-            </button>
-          ))}
-        </div>
-        {tab === "settings" ? <PageMeta api={api} page={page} onSaved={onChange} onError={setErr} /> : null}
-        {tab === "seo" ? <SeoPanel api={api} page={page} onError={setErr} /> : null}
-        {tab === "i18n" && multilingual ? <I18n api={api} page={page} onError={setErr} /> : null}
-        {tab === "terms" ? <PageTerms api={api} pageId={page.id} canEdit={canEdit} onError={setErr} /> : null}
-        {tab === "audit" ? <AuditLog api={api} pageId={page.id} onError={setErr} /> : null}
+        <PageSettingsTabs api={api} page={page} tab={tab} onTab={onTab} onSaved={onChange} onError={setErr} />
       </aside>
       </div>
     </div>
@@ -1521,6 +1514,73 @@ export function PageEditor({ api, page, blockTypes, tab, onTab, onBack, backLabe
  * whether that was above it or below. Zero-height above the first card, so the canvas does
  * not shift when a drag starts; the line overhangs it instead.
  */
+/** A page's settings (basics, SEO, languages, tags, history) as a tab strip and the selected
+ * panel. ONE component in two places: the page editor's inspector and the settings dialog
+ * the page list opens from a row, so the two cannot drift. */
+function PageSettingsTabs({ api, page, tab, onTab, onSaved, onError }: {
+  api: Api;
+  page: Page;
+  tab: InspectorTab;
+  onTab: (tab: InspectorTab) => void;
+  onSaved: (page: Page) => void;
+  onError: (message: string) => void;
+}) {
+  const { cms: { multilingual, siteFurniture, canEdit } } = useApp();
+  const { t } = useI18n();
+  return (
+    <>
+      {/* A real tab strip, not five ghost buttons that read as filter chips: the selected
+          one is underlined and Capitalised, so which panel you are in is visible without
+          comparing background tints. */}
+      <div className="-mt-1 mb-4 flex gap-1 border-b border-border">
+        {visibleTabs(multilingual, siteFurniture).map((name) => (
+          <button
+            key={name}
+            type="button"
+            {...(tab === name ? { "aria-current": "true" as const } : {})}
+            className={`-mb-px border-b-2 px-2 pb-2 pt-1 text-sm ${tab === name ? "border-fg font-medium text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
+            onClick={() => onTab(name)}
+          >
+            {t(INSPECTOR_TAB_KEYS[name])}
+          </button>
+        ))}
+      </div>
+      {tab === "settings" ? <PageMeta api={api} page={page} onSaved={onSaved} onError={onError} /> : null}
+      {tab === "seo" ? <SeoPanel api={api} page={page} onError={onError} /> : null}
+      {tab === "i18n" && multilingual ? <I18n api={api} page={page} onError={onError} /> : null}
+      {tab === "terms" ? <PageTerms api={api} pageId={page.id} canEdit={canEdit} onError={onError} /> : null}
+      {tab === "audit" ? <AuditLog api={api} pageId={page.id} onError={onError} /> : null}
+    </>
+  );
+}
+
+/** A page's settings in a dialog, opened from the page list's row menu: the same panels as
+ * the editor's inspector, without opening the editor. The page is fetched wide by id (the list
+ * holds five columns). Errors stay in the dialog. */
+function PageSettingsDialog({ api, pageId, onClose, onChanged }: { api: Api; pageId: string; onClose: () => void; onChanged: () => void }) {
+  const { t } = useI18n();
+  const [page, setPage] = useState<Page | null>(null);
+  const [tab, setTab] = useState<InspectorTab>("settings");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.getPageById(pageId)
+      .then((p) => { if (live) { if (p) setPage(p); else setError(t("pages.settings.missing")); } })
+      .catch((e) => { if (live) setError(errMsg(e)); });
+    return () => { live = false; };
+  }, [api, pageId, t]);
+  return (
+    <Modal onClose={onClose} size="lg" title={page ? t("pages.settings.title", { title: page.title || t("common.untitled") }) : t("pageEditor.tab.settings")}>
+      {error ? <p role="alert" className="mb-3 text-small text-danger">{error}</p> : null}
+      {page ? (
+        <PageSettingsTabs api={api} page={page} tab={tab} onTab={setTab} onSaved={(p) => { setPage(p); onChanged(); }} onError={setError} />
+      ) : !error ? (
+        <p className="text-fg-subtle">{t("common.loading")}</p>
+      ) : null}
+    </Modal>
+  );
+}
+
 function DropGap({ dragActive, marked, onOver, onDrop, children }: {
   dragActive: boolean;
   marked: boolean;
