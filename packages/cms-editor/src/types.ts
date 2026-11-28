@@ -230,6 +230,10 @@ export interface CmsCapabilities {
    * without this probe the editor renders N tabs that all show every type's pages under a
    * heading claiming otherwise, and "New page" from any of them stamps that tab's type. */
   pagesByType: boolean;
+  /** The server's `listPages` understands `status` (one status or a list). Same probe as
+   * `pagesByType`, same failure without it: an older server ignores the argument, so a
+   * status tab would show every status under a heading claiming one. */
+  pagesByStatus: boolean;
   /** The server has the site-furniture handlers (menus, redirects, taxonomies, widget
    * areas). Declared, not probed: an older server answers `listMenus` with a 404 like any
    * unknown handler, and a nav section whose every screen fails is worse than no section. */
@@ -309,6 +313,7 @@ export const DEFAULT_CAPABILITIES: CmsCapabilities = {
   defaultLocale: "en",
   multilingual: false,
   pagesByType: false,
+  pagesByStatus: false,
   siteFurniture: false,
   codeDefinedTypes: false,
   typeDeletion: false,
