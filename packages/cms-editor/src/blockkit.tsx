@@ -78,13 +78,18 @@ export function AdminPageView({ api, slug, label, titled = true, intent = null, 
         setValues(seedValues(next.blocks));
         setToast(next.toast ?? null);
       } catch (e) {
+        // A superseded request reports nothing either: its failure is about a page the newer
+        // request is replacing, and its banner would sit over that page.
+        if (mine !== latest.current) return;
         // A failed LOAD leaves nothing to render, so it says so here. A failed action leaves
         // the previous page on screen, which is the right place to be: the banner names
         // what went wrong and nothing was lost.
         setFailed(true);
         onError(String((e as Error).message ?? e));
       } finally {
-        setBusy(false);
+        // Only the newest request ends the busy state; a superseded one finishing first would
+        // re-enable the controls while the newer one is still in flight.
+        if (mine === latest.current) setBusy(false);
       }
     },
     [api, slug, onError],

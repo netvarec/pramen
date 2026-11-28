@@ -88,8 +88,10 @@ export interface AdminPanelDef {
 export interface AdminIntentDef {
   /** The menu label, already in the deployment's language ("New venue"). */
   readonly label: string;
-  /** Who may use it. Defaults to the screen's own `roles`: opening a screen is not
-   * necessarily the right to create in it. */
+  /** Who may use it. Defaults to the screen's own `roles`; set it narrower when opening the
+   * screen is not the right to create in it. Only callers who may open the screen are ever
+   * offered it, whatever this lists. It decides what is OFFERED and delivered: the action the
+   * screen then runs is an ordinary call under the caller's own ACL. */
   readonly roles?: readonly string[];
 }
 

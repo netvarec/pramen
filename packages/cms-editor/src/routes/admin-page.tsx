@@ -13,7 +13,7 @@
 // route, a second nav band and a slug that could mean two things.
 
 import { createPage, useNavigate, useRouter } from "@buzola/router";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useApp } from "../app-context";
 import { useIntent } from "../intents";
 import { useI18n } from "../i18n";
@@ -51,14 +51,22 @@ export default createPage()
     // `?intent=<name>` (docs/decisions/0001, X7): delivered only when the screen declares it
     // for this caller (the server already filtered `intents`), and only once the list is in, so
     // a deep link does not lose its intent to a still-loading list. Cleared from the URL at
-    // delivery; `seq` makes the same intent twice two deliveries. While the screen redirects to
-    // its section it WAITS, and so it does while a screen that declares a section cannot yet
-    // tell (the content types are still loading): the redirect carries the query along, and
-    // the section's address delivers it.
-    const [delivered, setDelivered] = useState<{ name: string; seq: number } | null>(null);
+    // delivery; `seq` makes the same intent twice two deliveries. Bound to the slug it arrived
+    // on: buzola keeps this route instance across a params-only change, so an unbound delivery
+    // would follow the user to the next screen and open ITS form unasked. While the screen
+    // redirects to its section it WAITS, and so it does while a screen that declares a section
+    // cannot yet tell (the content types are still loading): the redirect carries the query
+    // along, and the section's address delivers it.
+    const [received, setReceived] = useState<{ slug: string; name: string; seq: number } | null>(null);
     const seq = useRef(0);
+    const slug = params.slug;
     const sectionUndecided = def?.section !== undefined && contentTypes === null && !contentTypesFailed;
-    useIntent((def?.intents ?? []).map((i) => i.name), (name) => setDelivered({ name, seq: ++seq.current }), adminPagesReady && !asSection && !sectionUndecided ? true : "pending");
+    useIntent((def?.intents ?? []).map((i) => i.name), (name) => setReceived({ slug, name, seq: ++seq.current }), adminPagesReady && !asSection && !sectionUndecided ? true : "pending");
+    // Dropped on leaving the screen too, or coming back to it would deliver the old one again.
+    useEffect(() => setReceived((r) => (r && r.slug !== slug ? null : r)), [slug]);
+    // Memoized: a panel may run an effect on `intent`, which must not fire on every render.
+    const delivered = useMemo(() => (received && received.slug === slug ? { name: received.name, seq: received.seq } : null), [received, slug]);
+    const clearIntent = useCallback(() => setReceived(null), []);
     if (asSection) return <Notice>{t("common.loading")}</Notice>;
 
     // `listAdminPages` is role-FILTERED server-side, so an absent slug means either "still
@@ -71,7 +79,7 @@ export default createPage()
         </Notice>
       );
     }
-    if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} intent={delivered} clearIntent={() => setDelivered(null)} />;
+    if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} intent={delivered} clearIntent={clearIntent} />;
     // Keyed on the slug so switching between two pages REMOUNTS the view: buzola renders the
     // same component instance across a params-only change, and the blocks, the form values
     // and any toast all belong to one page.
