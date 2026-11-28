@@ -7,15 +7,20 @@ import { Button } from "@podoba/react";
 import { useApp } from "../app-context";
 import { useI18n } from "../i18n";
 import { CollectionList, Notice } from "../components";
+import { useIntent } from "../intents";
 
 export default createPage()
   .params({ slug: "string" })
   .route("/collections/:slug")
   .render(function CollectionListRoute({ params }) {
-    const { api, collections, collectionsReady, setError } = useApp();
+    const { api, collections, collectionsReady, setError, cms } = useApp();
     const navigate = useNavigate();
     const { t } = useI18n();
     const def = collections.find((c) => c.slug === params.slug);
+    // `?intent=create` goes straight to a new row, for an author. By the route's slug, so it
+    // works before the collection list has loaded; a bad slug ends on the item route's own
+    // "unknown collection" state.
+    useIntent(["create"], () => navigate("collection-item", { params: { slug: params.slug, id: "new" } }), cms.canEdit);
 
     if (!def) {
       // Collections load async; before they arrive (or for a bad slug) show a neutral state.
