@@ -375,6 +375,7 @@ declared against the same type, so a contract that changes is a compile error on
 | `home` | the screen at `/` | `HomeScreen` | `HomeScreenProps` |
 | `detailHeader` | the way back and the title on every detail screen (page editor, collection item, block and content type, menu, vocabulary, widget area) | `DetailHeader` | `DetailHeaderProps` |
 | `mediaDetail` | the dialog frame around one media file | `MediaDetailFrame` | `MediaDetailFrameProps` |
+| `mediaFile` | one media file's whole detail, form included | `MediaFile` | `MediaFileProps` |
 | `mediaGrid` | the media library's grid and its empty state | `MediaGrid`, `MediaLibraryEmpty` | `MediaGridProps`, `MediaLibraryEmptyProps` |
 | `nav` | hooks over the nav and the account menu, for both chromes | `navHooks` | `NavHooks` |
 | `account` | the avatar at the end of the chrome and the menu it opens, in both chromes; it is handed the theme, Settings and sign-out, and `me.profile` (`name`, an https `picture`) when the session signed in through OIDC | `AccountMenu` | `AccountMenuProps` |
@@ -497,6 +498,13 @@ A few things the contracts decide for you, so a theme does not have to rediscove
 - **`mediaDetail` arranges, it does not implement.** It gets `preview`, `details` and `actions`
   as three elements, so preview-beside-details is a layout, not a copy of the save and delete
   logic.
+- **`mediaFile` implements the whole file detail** (`MediaFileProps`): the record, its URL, and
+  only the actions this caller may use (`saveAlt`, `trash`, `download`, `tags` with `load` and
+  `set`; an action the caller may not use is absent). Each rejects with a `SlotError`
+  (`message`, `code`, `status`) and the editor does not banner it: the slot shows it. `trash`
+  does not ask, the slot confirms. Its default is the editor's own detail, which composes the
+  `mediaDetail` frame, so setting both slots is a build error: pick `mediaDetail` to rearrange
+  the editor's parts, `mediaFile` for your own form.
 - **`mediaGrid` is handed tiles, not media rows.** Each has `src` only when it is an image,
   a formatted `sizeLabel` and an `onOpen`. "No files match this filter" stays the editor's,
   since clearing the filter is the way out of it. podoba's `AssetMasonryGrid`,

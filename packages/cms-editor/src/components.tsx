@@ -16,11 +16,13 @@ import { useCrumb } from "./breadcrumb";
 import { PageHeader } from "./page-header";
 import { DetailHeader } from "./detail-header";
 import { MediaGrid, MediaLibraryEmpty } from "./media-grid";
-import { MediaDetailFrame } from "./media-detail";
 import { editorCall, libraryImported, mediaSourceActions, MediaSourceDialog } from "./media-source-ui";
 import { mediaSources } from "./media-sources";
 import { controlShown } from "./controls";
 import { useIntent } from "./intents";
+import { fallbackFilename, fmtBytes, isImage, mediaExt } from "./media-format";
+import { MediaFile } from "./media-file";
+import type { SlotError } from "./slots";
 import { pagePreviewHref, sitePreviewUrl } from "./preview";
 import type { Config } from "./api";
 import type { HomeLanding, MediaSource, MediaTile } from "./slots";
@@ -2114,6 +2116,14 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
   }, [api, onError]);
   useEffect(() => { loadTrash(); }, [loadTrash]);
 
+  // The open file's term ids, as `tags.load` for the `mediaFile` slot. Memoized per file: the
+  // slot reloads whenever `load` changes, so a new function per render would refetch forever.
+  const selectedId = selected?.id;
+  const loadSelectedTerms = useMemo(
+    () => slotAction(async () => (selectedId ? (await api.listMediaTerms(selectedId)).map((x) => x.id) : [])),
+    [api, selectedId],
+  );
+
   const restore = async (id: string) => {
     try {
       await api.restoreMedia(id);
@@ -2288,23 +2298,51 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
           </div>
         ) : null}
         {selected ? (
-          <MediaDetail
-            api={api}
+          // The whole detail is a slot (`slots.mediaFile`, see `media-file.tsx`): the editor
+          // decides which actions this caller gets and keeps the list in step after each; the
+          // slot draws the form and shows the errors.
+          <MediaFile
             media={selected}
-            taxa={mediaTerms ? taxa : []}
-            terms={terms}
-            canEdit={canEdit}
-            canDownload={mediaDownload}
-            onClose={() => setSelected(null)}
-            // Patched in place, except under a SEARCH: it matches the alt text too, so the edit
-            // can move the file out of (or into) what is on screen. Same rule as tags below.
-            onSaved={(m) => { setSelected(m); if (search) list.reload(); else list.patch((prev) => prev.map((x) => (x.id === m.id ? m : x))); }}
-            onDeleted={(id) => { setSelected(null); list.patch((prev) => prev.filter((x) => x.id !== id)); loadTrash(); }}
-            // Only while a tag filter is on, and only then: retagging the open file can move
-            // it out of (or into) the current narrowing, so leaving the grid alone would show
-            // a file the filter excludes. Unfiltered, nothing on screen changed.
-            onTermsSaved={() => { if (term) list.reload(); }}
-            onError={onError}
+            url={api.resolve(`/media/${selected.file.key}`)}
+            close={() => setSelected(null)}
+            {...(canEdit
+              ? {
+                  saveAlt: slotAction(async (alt: string | null) => {
+                    const saved = await api.updateMedia(selected.id, alt);
+                    setSelected(saved);
+                    // Patched in place, except under a SEARCH: it matches the alt text too, so
+                    // the edit can move the file out of (or into) what is on screen.
+                    if (search) list.reload(); else list.patch((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+                    return saved;
+                  }),
+                  trash: slotAction(async () => {
+                    await api.deleteMedia(selected.id);
+                    setSelected(null);
+                    list.patch((prev) => prev.filter((x) => x.id !== selected.id));
+                    loadTrash();
+                  }),
+                }
+              : {})}
+            {...(mediaDownload ? { download: slotAction(() => downloadMedia(api, selected)) } : {})}
+            {...(mediaTerms
+              ? {
+                  tags: {
+                    taxa,
+                    terms,
+                    load: loadSelectedTerms,
+                    ...(canEdit
+                      ? {
+                          set: slotAction(async (ids: string[]) => {
+                            await api.setMediaTerms(selected.id, ids);
+                            // Only under a tag filter: retagging can move the file out of (or
+                            // into) the narrowing. Unfiltered, nothing on screen changed.
+                            if (term) list.reload();
+                          }),
+                        }
+                      : {}),
+                  },
+                }
+              : {})}
           />
         ) : null}
         {source ? (
@@ -2320,216 +2358,38 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
   );
 }
 
-function MediaDetail({ api, media, taxa, terms, canEdit, canDownload, onClose, onSaved, onDeleted, onTermsSaved, onError }: { api: Api; media: Media; taxa: Taxonomy[]; terms: Record<string, Term[]>; canEdit: boolean; canDownload: boolean; onClose: () => void; onSaved: (m: Media) => void; onDeleted: (id: string) => void; onTermsSaved: () => void; onError: (s: string) => void }) {
-  const i18n = useI18n();
-  const { t } = i18n;
-  const [alt, setAlt] = useState(media.alt ?? "");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => setAlt(media.alt ?? ""), [media]);
-  const url = api.resolve(`/media/${media.file.key}`);
-
-  const save = async () => {
-    setBusy(true);
+/** An action handed to a slot: on failure it rejects with a `SlotError` (message, code,
+ * status), never an editor-internal error class, and the editor does not banner it. */
+function slotAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return async (...args: A) => {
     try {
-      onSaved(await api.updateMedia(media.id, alt || null));
+      return await fn(...args);
     } catch (e) {
-      onError(errMsg(e));
-    } finally {
-      setBusy(false);
+      const error: SlotError = e instanceof ApiError ? { message: e.message, code: e.code, status: e.status } : { message: errMsg(e) };
+      throw error;
     }
   };
-  /** Open the file at full size in a new tab.
-   *
-   * Worth having even though the image is already on screen: the inline render is capped at
-   * 340px, and a banner is wide and short: scaled to fit that box it is unreadable, which
-   * is the whole reason you would open the library to look at one. For a PDF or a video the
-   * panel shows only the file extension, so this is the ONLY way to see the thing at all.
-   *
-   * A plain `window.open` on a click: no url to mint, so there is nothing async to survive a
-   * popup blocker, and `opener` is severed rather than passing `noopener` as a feature
-   * string, since that form returns null by spec, which is how the page-preview button was
-   * briefly broken. */
-  const preview = () => {
-    // `noopener` here, rather than severing `opener` after the fact: that feature string
-    // makes `window.open` return null by spec, which matters only when the handle is needed
-    // afterwards (the page-preview button navigates the tab it opened, and passing it there
-    // silently broke the whole flow). Nothing is done with this window, so the simplest form
-    // is also the correct one.
-    window.open(url, "_blank", "noopener");
-  };
-
-  /** Download the file under the name it was uploaded with.
-   *
-   * `/media/<key>` serves inline and would save under the opaque storage key, so this mints
-   * the signed attachment url instead. Driven through a temporary anchor rather than
-   * `location.href`: the response is a download, so assigning location works only as long as
-   * the server really does send `Content-Disposition: attachment`. If it ever did not, the
-   * editor would navigate away from itself and lose whatever was on screen. */
-  const download = async () => {
-    setBusy(true);
-    try {
-      const signed = await api.signMediaDownload(media.id);
-      const a = document.createElement("a");
-      a.href = api.resolve(signed.url);
-      a.rel = "noreferrer";
-      // `target` is what actually guarantees the editor is never navigated away, and it is
-      // needed because the two softer guards BOTH fail on the same row. `file.filename` is
-      // optional: `createMedia` stores whatever ref it was given, and the media backfill
-      // writes `filename: null` for rows that had none, and with no filename
-      // `signDownload` omits `fn`, so `/files/download` sends no `content-disposition` at
-      // all. The `download` attribute would be the remaining guard, and it is ignored
-      // cross-origin per spec, which is exactly the standalone-editor topology `CORS_ORIGINS`
-      // exists for. Without this the click replaces the editor tab with the raw file.
-      a.target = "_blank";
-      // A fallback name, so a row with no filename saves as something openable rather than
-      // as `download` with no extension.
-      a.download = media.file.filename ?? fallbackFilename(media);
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch (e) {
-      onError(errMsg(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const del = async () => {
-    if (!confirm(t("media.trashConfirm"))) return;
-    setBusy(true);
-    try {
-      await api.deleteMedia(media.id);
-      onDeleted(media.id);
-    } catch (e) {
-      onError(errMsg(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // The frame is a slot (`slots.mediaDetail`, see `media-detail.tsx`); what goes in it stays
-  // here, in three named parts, so a theme arranges them without re-implementing any of them.
-  return (
-    <MediaDetailFrame
-      onClose={onClose}
-      closeLabel={t("common.close")}
-      title={rich(t("media.detailTitle", { filename: media.file.filename ?? "" }), { dim: (s) => <Dim>{s}</Dim> })}
-      preview={isImage(media) ? (
-        <img className="mx-auto mb-3.5 block max-h-[340px] max-w-full rounded-lg bg-surface-muted object-contain" src={url} alt={media.alt ?? ""} />
-      ) : (
-        <div className="mb-3.5 flex h-[200px] items-center justify-center rounded-lg bg-surface-muted font-mono text-fg-subtle">{ext(media)}</div>
-      )}
-      details={<>
-      <div className="mb-4">
-        <Input label={t("media.altLabel")} value={alt} onChange={setAlt} placeholder={t("media.altPlaceholder")} />
-      </div>
-      <KV>
-        <span>{t("media.type")}</span>
-        <span>{media.file.contentType ?? "–"}</span>
-        <span>{t("media.size")}</span>
-        <span>{fmtBytes(media.file.size)}</span>
-        <span>{t("media.uploaded")}</span>
-        <span>{media.file.uploadedAt ? i18n.dateTime(media.file.uploadedAt) : (media.createdAt ?? "–")}</span>
-        <span>{t("media.url")}</span>
-        <span className="break-all">
-          <a className="underline underline-offset-2" href={url} target="_blank" rel="noreferrer">/media/{media.file.key}</a>
-        </span>
-      </KV>
-      {taxa.length > 0 ? <MediaTerms api={api} mediaId={media.id} taxa={taxa} terms={terms} canEdit={canEdit} onSaved={onTermsSaved} onError={onError} /> : null}
-      </>}
-      actions={
-      <div className="mt-3.5 flex items-center gap-2">
-        <Button onPress={save} isDisabled={busy || alt === (media.alt ?? "")}>{t("common.save")}</Button>
-        <Button variant="secondary" size="sm" onPress={preview}>{t("media.preview")}</Button>
-        {canDownload ? <Button variant="secondary" size="sm" onPress={download} isDisabled={busy}>{t("media.download")}</Button> : null}
-        <Button variant="secondary" size="sm" onPress={() => navigator.clipboard?.writeText(url)}>{t("media.copyUrl")}</Button>
-        <span className="flex-1" />
-        <Button variant="ghost" className="text-danger" onPress={del} isDisabled={busy}>{t("common.delete")}</Button>
-        <Button variant="ghost" onPress={onClose}>{t("common.close")}</Button>
-      </div>
-      }
-    />
-  );
 }
 
-/** A file's taxonomy terms, inside the detail modal.
+/** Download a media file under the name it was uploaded with.
  *
- * The vocabularies arrive as props: the library loaded them once for its filter, and this
- * panel opens and closes per file. Only the ASSIGNMENTS are fetched here, because they are
- * the part that is per-file.
- *
- * Saved as a set, like `setPageTerms`: the panel holds the whole selection, and two calls
- * each patching one end of it race into a state neither asked for.
- */
-function MediaTerms({ api, mediaId, taxa, terms, canEdit, onSaved, onError }: { api: Api; mediaId: string; taxa: Taxonomy[]; terms: Record<string, Term[]>; canEdit: boolean; onSaved: () => void; onError: (s: string) => void }) {
-  const { t } = useI18n();
-  const [selected, setSelected] = useState<Set<string> | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [ok, setOk] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    setSelected(null);
-    api
-      .listMediaTerms(mediaId)
-      .then((rows) => { if (live) setSelected(new Set(rows.map((x) => x.id))); })
-      .catch((e) => { if (live) { setSelected(new Set()); onError(errMsg(e)); } });
-    return () => { live = false; };
-  }, [api, mediaId, onError]);
-
-  const toggle = (id: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev ?? []);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
-
-  const save = async () => {
-    setBusy(true);
-    try {
-      await api.setMediaTerms(mediaId, [...(selected ?? [])]);
-      setOk(true);
-      setTimeout(() => setOk(false), 1200);
-      onSaved();
-    } catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
-  };
-
-  // Until the assignments arrive the checkboxes would all read unchecked, and a save from
-  // that state would silently clear every tag the file has.
-  if (selected === null) return <div className="mt-4 border-t border-border pt-3.5 text-small text-fg-subtle">{t("media.loadingTags")}</div>;
-
-  return (
-    <div className="mt-4 border-t border-border pt-3.5">
-      <Section>{t("media.tags")}</Section>
-      {ok ? <Banner ok>{t("media.saved")}</Banner> : null}
-      <div className="flex flex-col gap-2.5">
-        {taxa.map((tx) => {
-          const list = terms[tx.slug] ?? [];
-          return (
-            <div key={tx.id}>
-              <div className="mb-1 text-caption text-fg-subtle">{tx.label}</div>
-              {list.length === 0 ? (
-                <span className="text-caption text-fg-subtle">{t("media.noTerms")}</span>
-              ) : (
-                <div className="flex flex-wrap gap-x-4 gap-y-1">
-                  {list.map((term) => (
-                    <label key={term.id} className="flex items-center gap-2">
-                      {/* `setMediaTerms` is editor-gated, so without this a reviewer gets live
-                          checkboxes and a Save that 403s, the same gap `PageTerms` closed. */}
-                      <input type="checkbox" disabled={!canEdit} checked={selected.has(term.id)} onChange={() => toggle(term.id)} />
-                      <span className="text-sm text-fg">{term.label}</span>
-                    </label>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {canEdit ? <Button size="sm" variant="secondary" className="mt-2.5 self-start" onPress={save} isDisabled={busy}>{busy ? t("common.saving") : t("media.saveTags")}</Button> : null}
-    </div>
-  );
+ * `/media/<key>` serves inline and would save under the opaque storage key, so this mints
+ * the signed attachment url instead, through a temporary anchor rather than `location.href`:
+ * if the server ever did not send `Content-Disposition: attachment`, assigning location would
+ * navigate the editor away from itself. `target="_blank"` is what actually guarantees it never
+ * is: a row stored without a filename gets no `content-disposition` at all, and the `download`
+ * attribute is ignored cross-origin (the standalone-editor topology `CORS_ORIGINS` exists for).
+ * The fallback name keeps such a row saving as something openable. */
+async function downloadMedia(api: Api, media: Media): Promise<void> {
+  const signed = await api.signMediaDownload(media.id);
+  const a = document.createElement("a");
+  a.href = api.resolve(signed.url);
+  a.rel = "noreferrer";
+  a.target = "_blank";
+  a.download = media.file.filename ?? fallbackFilename(media);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 // --- users management (admin) ------------------------------------------------
@@ -2925,7 +2785,7 @@ export function mediaTile(api: Pick<Api, "resolve">, m: Media, selected: boolean
     filename: m.file.filename ?? m.id,
     size: m.file.size,
     sizeLabel: fmtBytes(m.file.size),
-    ext: ext(m),
+    ext: mediaExt(m),
     contentType: m.file.contentType,
     src: isImage(m) ? api.resolve(`/media/${m.file.key}`) : null,
     alt: m.alt ?? "",
@@ -2934,43 +2794,9 @@ export function mediaTile(api: Pick<Api, "resolve">, m: Media, selected: boolean
   };
 }
 
-function isImage(m: Media): boolean {
-  return (m.file.contentType ?? "").startsWith("image/");
-}
-function ext(m: Media): string {
-  const fromType = (m.file.contentType ?? "").split("/")[1];
-  const fromName = m.file.filename?.split(".").pop();
-  return (fromName ?? fromType ?? "file").slice(0, 5).toUpperCase();
-}
-/** A save-as name for a row that has no `filename`.
- *
- * Not cosmetic: such rows exist (`createMedia` stores whatever ref it is handed, and the
- * media backfill writes `filename: null` for the ones that had none), and without a name the
- * browser saves the file as `download`, with no extension and nothing to identify it by. The
- * media id keeps it traceable back to the library; the extension comes from the stored
- * content type, which is the only thing left that says what the bytes are. */
-export function fallbackFilename(m: Media): string {
-  const sub = (m.file.contentType ?? "").split("/")[1]?.split("+")[0];
-  // Alphanumerics only. An extension needs nothing else, and the content type is
-  // caller-supplied: allowing `.` and `-` let `image/../../etc/passwd` through as the
-  // "extension" `..`, producing `m-1...`. Anything that is not a plain extension is dropped
-  // whole rather than sanitized halfway.
-  const safe = sub && /^[a-z0-9]{1,8}$/i.test(sub) ? `.${sub.toLowerCase()}` : "";
-  return `${m.id}${safe}`;
-}
-
-function fmtBytes(n?: number): string {
-  if (!n || n <= 0) return "–";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let v = n;
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  // The one decimal in the locale's own separator ("1.5 MB" / "1,5 MB"); whole numbers stay
-  // ungrouped, since they are all below 1024.
-  const i18n = getI18n();
-  const decimal = new Intl.NumberFormat(i18n.tag ?? i18n.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  return `${v < 10 && i > 0 ? decimal.format(v) : Math.round(v)} ${u[i]}`;
-}
+// The media formatting helpers live in the leaf `media-format.ts` (the `mediaFile` slot's
+// default uses them too); `fallbackFilename` stays importable from here.
+export { fallbackFilename } from "./media-format";
 
 export function errMsg(e: unknown): string {
   if (e instanceof ApiError) return e.message;
