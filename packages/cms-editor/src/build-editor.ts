@@ -73,6 +73,10 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * - `mediaOverview`: the Media screen's first view, before a kind is chosen (`MediaOverviewSlot`:
  *   a label and a component, `MediaOverviewProps`), e.g. counts and the newest files per kind.
  *   Default `null`: the screen opens on the grid.
+ * - `mediaUpload`: what happens between choosing files and their being in the library
+ *   (`MediaUploadProps`), e.g. a confirmation and a queue with retry. A component or `null`;
+ *   the default is `null`, the editor uploading at once. Used by the Media screen and the media
+ *   field's picker (docs/decisions/0001, X3).
  *
  * What is deliberately NOT here:
  *
@@ -110,6 +114,9 @@ export const EDITOR_SLOTS = {
   /** The Media screen's content before a kind is chosen. Export `mediaOverview` (`null` by
    * default: the screen opens on the grid). */
   mediaOverview: { specifier: "./media-overview", from: "src" },
+  /** What happens between choosing files and their being uploaded (a confirmation, a queue).
+   * Export `MediaUpload`, a component or `null`. */
+  mediaUpload: { specifier: "./media-upload", from: "src" },
 } as const;
 
 export type EditorSlot = keyof typeof EDITOR_SLOTS;

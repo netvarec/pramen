@@ -28,8 +28,10 @@ import { fileURLToPath } from "node:url";
  * - `mediaFile` (the whole file detail): the theme dresses the file detail through its frame
  *   (`mediaDetail`), which the editor's `mediaFile` composes; the two cannot both be set.
  * - `mediaOverview` is not themed YET: the theme's overview follows in its own change. Until
- *   then the default (`null`) applies and Media opens on the grid. */
-export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview"] as const satisfies readonly EditorSlot[];
+ *   then the default (`null`) applies and Media opens on the grid.
+ * - `mediaUpload` (a confirmation and queue before upload): not themed yet; the editor uploads
+ *   at once, as before. */
+export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview", "mediaUpload"] as const satisfies readonly EditorSlot[];
 
 /** The theme's module for each slot it fills. Every slot the editor has except
  * {@link GS_UNTHEMED_SLOTS}, so a release that adds one is a type error here (`satisfies`), not a

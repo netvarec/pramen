@@ -53,6 +53,17 @@ there are no backward-compatibility guarantees yet.
   `listMedia` / `listPages`, so a number always matches the list it labels. Paging a list to
   count it stopped at its cap. Viewer-gated like the lists. An unknown `kind` is a 400 rather
   than a count of everything. Declared as `listCmsCapabilities().counts`.
+- **`slots.mediaUpload` (`@pramen/cms-editor`; docs/decisions/0001, X3).** What happens between
+  choosing files and their being in the library (a confirmation, a queue with retry), on the
+  Media screen and in a media field's picker. Export `MediaUpload`, a component or `null` (the
+  default: upload at once, as before). It is handed a retry-safe `upload(file, { signal,
+  onProgress })`: a retry after the bytes landed only registers them again, a retry after
+  registration returns the same row.
+- **`createMedia` answers a repeated registration (`@pramen/cms`).** Registering a blob that
+  already has a row returns that row (`existing: true`) when the caller can read it and it is
+  not in the trash; otherwise it is a 409 (was a 400). That holds for two registrations that
+  overlap too: the second one's insert fails on `fileKey`'s unique index and gets the same
+  answer.
 
 ### Fixed
 

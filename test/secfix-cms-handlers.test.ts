@@ -85,12 +85,27 @@ describe("createMedia registers only a media upload, once", () => {
     await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(/not a media upload/);
   });
 
-  test("a media upload registers, and registering the same blob twice is refused", async () => {
+  // Once: two rows sharing a blob would let purging one delete the other's bytes. A RETRY of
+  // the same registration (its response lost) gets the row it created, so an upload queue can
+  // retry safely (docs/decisions/0001, X3).
+  test("a media upload registers once; registering it again returns that row, no second one", async () => {
     const { mk, call, files, adapter } = await setup();
     const ref = await upload(files, adapter, { prefix: "media" });
     const row = await call("createMedia", mk(EDITOR), { ref });
     expect(row.id).toBeTruthy();
-    await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(/already in the media library/);
+    const again = await call("createMedia", mk(EDITOR), { ref });
+    expect(again.id).toBe(row.id);
+    expect(again.existing).toBe(true);
+  });
+
+  // Not through the raw duplicate lookup, which sees the trash: a trashed row is not handed
+  // back as a success for a file that is not in the library.
+  test("a trashed row is not returned: registering its blob again is a 409", async () => {
+    const { mk, call, files, adapter } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    const row = await call("createMedia", mk(EDITOR), { ref });
+    await call("deleteMedia", mk(EDITOR), { id: row.id });
+    await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(expect.objectContaining({ status: 409 }));
   });
 
   test("the storage key is stored in its own unique column", async () => {

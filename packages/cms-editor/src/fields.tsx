@@ -16,6 +16,8 @@ import { rich } from "./i18n/rich";
 import { LoadFailed, usePagedList } from "./list-state";
 import { editorCall, MediaPickerContent } from "./media-source-ui";
 import { mediaSources } from "./media-sources";
+import { MediaUpload } from "./media-upload";
+import { mediaUploader } from "./media-upload-flow";
 import { isRichTextDoc, richTextToPlainText } from "./rich-text";
 import type { FieldDefinition, FieldValue, FieldValues, Media, ReferenceOption, ReferenceResult, RichTextDoc } from "./types";
 
@@ -870,7 +872,24 @@ export function MediaPicker({ api, onClose, onPick }: { api: Api; onClose: () =>
   const fetchPage = useCallback((offset: number, limit: number) => api.listMedia({ limit, offset }), [api]);
   const list = usePagedList(fetchPage, PICKER_PAGE_SIZE, setErr);
   const call = useMemo(() => editorCall(api), [api]);
+  // With a theme's `mediaUpload` slot the chosen file goes through it (docs/decisions/0001, X3),
+  // and the last file it uploaded is what the field takes when the slot closes.
+  const [pendingUpload, setPendingUpload] = useState<File[] | null>(null);
+  const lastUploaded = useRef<string | null>(null);
+  const uploadOne = useMemo(() => {
+    const raw = mediaUploader(api);
+    return async (...args: Parameters<typeof raw>) => {
+      const row = await raw(...args);
+      lastUploaded.current = row.id;
+      return row;
+    };
+  }, [api]);
   const upload = async (file: File) => {
+    if (MediaUpload) {
+      lastUploaded.current = null;
+      setPendingUpload([file]);
+      return;
+    }
     setBusy(true);
     setErr("");
     try {
@@ -882,6 +901,19 @@ export function MediaPicker({ api, onClose, onPick }: { api: Api; onClose: () =>
       setBusy(false);
     }
   };
+  if (MediaUpload && pendingUpload) {
+    return (
+      <MediaUpload
+        files={pendingUpload}
+        upload={uploadOne}
+        onClose={() => {
+          setPendingUpload(null);
+          if (lastUploaded.current) onPick(lastUploaded.current);
+          else list.reload();
+        }}
+      />
+    );
+  }
   return (
     <Dialog
       isOpen

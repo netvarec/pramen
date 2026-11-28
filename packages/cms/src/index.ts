@@ -4405,7 +4405,17 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // once: two rows sharing a blob would let purging one delete the other's bytes.
       if (!input.ref.key.startsWith(`${ctx.tenant}/media/`)) throw new BadRequest("ref.key is not a media upload");
       const dup = await cdb(ctx).exec("SELECT id FROM cms_media WHERE json_extract(file, '$.key') = ? LIMIT 1", input.ref.key);
-      if (dup[0]) throw new BadRequest("this file is already in the media library");
+      if (dup[0]) {
+        // A RETRY of the same upload (the response to the first call was lost) gets the row it
+        // created, so an upload queue can retry safely (docs/decisions/0001, X3). Only through
+        // the caller's read scope, which also hides the trash: the raw lookup above bypasses
+        // the ACL and sees trashed rows, and the key is public in every /media/ URL, so
+        // returning what IT found would hand a caller a row `find` would not, or report
+        // success for a file that is not in the library. Otherwise still a refusal, now a 409.
+        const mine = await cdb(ctx).find({ from: "cms_media", where: { id: String(dup[0].id) }, limit: 1 });
+        if (mine[0]) return { ...mine[0], existing: true as const };
+        throw new Conflict("this file is already in the media library");
+      }
       const head = await ctx.files.head(input.ref.key);
       if (!head) throw new BadRequest("uploaded file not found in storage");
       const file: FileRef = {
