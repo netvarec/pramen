@@ -1,6 +1,6 @@
 # 0001: CMS editor extension points for a themed admin
 
-Status: **proposed** (contracts only, no code yet)
+Status: **accepted** 2026-11-28 (contracts agreed in review; implementation follows in its own PRs)
 
 ## Context
 
