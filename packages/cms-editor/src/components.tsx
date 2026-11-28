@@ -20,6 +20,7 @@ import { MediaDetailFrame } from "./media-detail";
 import { editorCall, libraryImported, mediaSourceActions, MediaSourceDialog } from "./media-source-ui";
 import { mediaSources } from "./media-sources";
 import { controlShown } from "./controls";
+import { useIntent } from "./intents";
 import { pagePreviewHref, sitePreviewUrl } from "./preview";
 import type { Config } from "./api";
 import type { HomeLanding, MediaSource, MediaTile } from "./slots";
@@ -337,7 +338,7 @@ const PAGE_LIST_SIZE = 50;
  * a count that is really the server's cap. */
 export function PageList({ api, type, onOpen, onError }: { api: Api; type?: ContentType; onOpen: (p: Page) => void; onError: (s: string) => void }) {
   // From the SERVER (listCmsCapabilities), not a local flag. See `CmsCapabilities`.
-  const { cms: { multilingual }, contentTypes } = useApp();
+  const { cms: { multilingual, canEdit }, cmsReady, contentTypes } = useApp();
   const { t } = useI18n();
   // Whose words the list uses: its own type's, or on the pooled list the ONE type there is.
   // A single-type deployment lists its pages pooled at `/`, and it is exactly the deployment
@@ -345,6 +346,11 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   const wording = type ?? (contentTypes?.length === 1 ? contentTypes[0] : undefined);
   const [blockTypes, setBlockTypes] = useState<BlockType[]>([]);
   const [creating, setCreating] = useState(false);
+  // `?intent=create` (a create menu, a dashboard link) opens New page on arrival, for an
+  // author only: a reviewer's create would 403 after filling the form in.
+  // "pending" until the capability probe answers: `canEdit` defaults to true (fail open), and a
+  // reviewer's cold load must not open the dialog on that default.
+  useIntent(["create"], () => setCreating(true), cmsReady ? canEdit : "pending");
   const contentType = type?.slug;
 
   // A new `contentType` is a new query, so the list resets (rows cleared, not kept): buzola
@@ -2552,6 +2558,8 @@ export function UsersView({ api, me, onError }: { api: Api; me: Me | null; onErr
   const i18n = useI18n();
   const { t } = i18n;
   const [inviting, setInviting] = useState(false);
+  // `?intent=create` opens Invite on arrival (the screen is admin-only already).
+  useIntent(["create"], () => setInviting(true));
   const [busy, setBusy] = useState<string>("");
 
   const fetchPage = useCallback(

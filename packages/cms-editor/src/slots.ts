@@ -72,6 +72,19 @@ export interface EditorApi {
   resolve(path: string): string;
 }
 
+/** Options of an `href` a slot builds. */
+export interface HrefOptions {
+  /**
+   * What the screen should do on arrival (docs/decisions/0001, X7). The built-in screens act
+   * on `"create"`: a content type's list (or the pooled page list) opens New page, a
+   * collection opens a new row, Users opens Invite, each only for a caller allowed to. The
+   * screen clears it from the URL as it acts, so a reload does not repeat it. A screen drops
+   * an intent it does not accept. On any other screen (the home dashboard, Media) the parameter
+   * is inert and stays in the URL.
+   */
+  intent?: string;
+}
+
 // --- pageHeader ----------------------------------------------------------------------------
 
 /** `slots.pageHeader`: the sticky panel with a list screen's `<h1>` and its primary action.
@@ -136,7 +149,7 @@ export interface HomeScreenProps {
   /** An href for a screen of the editor, mount prefix included. Put it on a real `<a>` so
    * middle-click and "open in new tab" work. The editor's router intercepts a plain click on
    * a same-document link inside its prefix, so an ordinary anchor stays in-app. */
-  href: (page: EditorPage, params?: Record<string, string>) => string;
+  href: (page: EditorPage, params?: Record<string, string>, opts?: HrefOptions) => string;
   /** Navigate in-app. */
   navigate: (page: EditorPage, params?: Record<string, string>) => void;
   /** Show a message in the chrome's error banner; `""` clears it. */

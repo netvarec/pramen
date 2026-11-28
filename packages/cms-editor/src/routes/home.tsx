@@ -7,6 +7,7 @@ import { createPage, useNavigate, useRouter } from "@buzola/router";
 import { useApp } from "../app-context";
 import { homeLanding, PageList, pagesHidden } from "../components";
 import { HomeScreen } from "../home-screen";
+import { withIntent } from "../intents";
 import type { EditorPage } from "../slots";
 
 export default createPage()
@@ -42,7 +43,7 @@ export default createPage()
         // Only when the pooled list IS home. Built here rather than by the screen because it is
         // the editor's own component, wired to the editor's own routing; a theme only places it.
         pageList={landing.kind === "pages" ? <PageList api={api} onOpen={(p) => navigate("page", { params: { pageId: p.id } })} onError={setError} /> : null}
-        href={(page, params) => router.buildPagePath(page, params)}
+        href={(page, params, opts) => (opts?.intent ? withIntent(router.buildPagePath(page, params), opts.intent) : router.buildPagePath(page, params))}
         navigate={(page, params) => go(page, params)}
         onError={setError}
       />
