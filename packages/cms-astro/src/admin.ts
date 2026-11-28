@@ -101,6 +101,12 @@ export interface AdminRuntimeConfig {
    */
   hideControls?: ("mediaSearch" | "mediaFilters" | "relationSearch")[];
   /**
+   * Options of the `topbar` layout. `crumb: false` drops the open record's name beside the
+   * brand, for a deployment whose detail screens name their record in their own header.
+   * Default `{ crumb: true }`; ignored by the sidebar layout.
+   */
+  topbar?: { crumb?: boolean };
+  /**
    * Extra rows in the account menu (the avatar's menu), each opening a screen of the editor.
    *
    * For a destination that belongs with the session's own affordances rather than in the nav:

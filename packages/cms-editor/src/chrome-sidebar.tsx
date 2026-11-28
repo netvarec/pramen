@@ -33,7 +33,7 @@ import { useEffect, useState } from "react";
 import { Button, Card, Text } from "@podoba/react";
 import { APP_BAR_H, BELOW_CHROME_PAD } from "./chrome";
 import { AccountMenu } from "./account-menu";
-import { MD_BREAKPOINT, NavIconSlot, useMediaQuery, type ChromeProps } from "./chrome-shared";
+import { MD_BREAKPOINT, NavIconSlot, routedClick, useMediaQuery, type ChromeProps } from "./chrome-shared";
 import { BRAND } from "./brand";
 import { useI18n } from "./i18n";
 import {
@@ -97,6 +97,8 @@ export function SidebarChrome({
   onHome,
   accountItems,
   onGo,
+  routeHref,
+  homeHref,
   sameTab,
   confirmNavigation,
   children,
@@ -166,13 +168,13 @@ export function SidebarChrome({
         <div className="flex min-h-full flex-col">
           <div className={`flex h-12 shrink-0 items-center gap-1 ${railNarrow ? "md:justify-center md:px-0" : ""} px-2`}>
             {/* The workspace row: the wordmark is the way back to the top of the admin, as it
-                is on every other site: a `button` (not an `<a>`) so the SPA router handles
-                it, and it reads as a row of the rail rather than a masthead above one. */}
-            <button
-              type="button"
-              onClick={onHome}
+                is on every other site: a real link whose plain click the router handles, and
+                it reads as a row of the rail rather than a masthead above one. */}
+            <a
+              href={homeHref}
+              onClick={routedClick(onHome)}
               aria-label={t("chrome.home", { brand: BRAND.spoken })}
-              className={`flex min-w-0 items-center gap-2 rounded-md py-1.5 text-left transition-colors hover:bg-surface-muted ${railNarrow ? "md:flex-none md:px-1.5" : "flex-1 px-2"}`}
+              className={`flex min-w-0 items-center gap-2 rounded-md py-1.5 text-left no-underline transition-colors hover:bg-surface-muted ${railNarrow ? "md:flex-none md:px-1.5" : "flex-1 px-2"}`}
             >
               {/* The mark. One letter of the deployment's own name, which is the only glyph
                   available for a wordmark a host supplies at runtime. */}
@@ -186,7 +188,7 @@ export function SidebarChrome({
                   narrowed rail still has to say whose admin this is. */}
               <span className={`min-w-0 truncate text-compact font-medium leading-4 text-fg ${railNarrow ? "md:hidden" : ""}`}>{BRAND.name}</span>
               {BRAND.suffix ? <span className={`shrink-0 text-caption text-fg-subtle ${railNarrow ? "md:hidden" : ""}`}>{BRAND.suffix}</span> : null}
-            </button>
+            </a>
             <Button
               variant="ghost"
               size="sm"
@@ -242,6 +244,7 @@ export function SidebarChrome({
                             key={entry.key}
                             icon={entry.icon}
                             label={entry.label}
+                            href={routeHref(entry)}
                             narrow={railNarrow}
                             active={active === entry.key}
                             onPress={() => onGo(entry)}
@@ -399,24 +402,25 @@ function SectionHeader({ label, open, controls, onPress }: { label: string; open
  * has ONE muted-surface token, so hover and active would otherwise be the same pixel, and
  * "where am I" would vanish under the cursor.
  */
-function NavItem({ icon, label, narrow, active, onPress }: { icon: NavIcon; label: string; narrow: boolean; active: boolean; onPress: () => void }) {
+/** One route of the rail: a real `<a href>` (middle-click and "open in new tab" work) whose
+ * PLAIN click goes through `onPress`, i.e. the router and the unsaved-changes guard. Drawn
+ * like `NavLink` below, the row a host link already was. */
+function NavItem({ icon, label, href, narrow, active, onPress }: { icon: NavIcon; label: string; href: string; narrow: boolean; active: boolean; onPress: () => void }) {
   return (
-    <Button
-      variant="ghost"
-      size="sm"
+    <a
+      href={href}
+      onClick={routedClick(onPress)}
       // Narrowed, the label is gone from the screen but not from the accessible name: the
-      // row is still "Media", not an unnamed button with a picture in it.
+      // row is still "Media", not an unnamed link with a picture in it.
       {...(narrow ? { "aria-label": label } : {})}
-      className={`${ROW} ${narrow ? "md:justify-center md:px-0" : ""} ${active ? "bg-surface-muted font-medium text-fg" : "text-fg-muted hover:text-fg"}`}
+      className={`${ROW} ${narrow ? "md:justify-center md:px-0" : ""} text-compact no-underline transition-colors hover:bg-surface-muted ${active ? "bg-surface-muted font-medium text-fg" : "text-fg-muted hover:text-fg"}`}
       {...(active ? { "aria-current": "page" as const } : {})}
-      onPress={onPress}
     >
       <NavIconSlot icon={icon} />
-      {/* The tooltip rides the SPAN, not the button: react-aria's `Button` filters `title`
-          out of the DOM props it forwards, so it would silently never render. It is also the
-          only thing naming a narrowed row on hover, so it is not optional there. */}
+      {/* The tooltip rides the SPAN: it is the only thing naming a narrowed row on hover, so
+          it is not optional there. */}
       <span title={label} className={`min-w-0 truncate ${narrow ? "md:hidden" : ""}`}>{label}</span>
-    </Button>
+    </a>
   );
 }
 

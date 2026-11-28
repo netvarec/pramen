@@ -15,7 +15,7 @@
 // third shape means writing a component, not re-deriving state.
 
 import { Outlet, useNavigate, useRoute, useRouter, type BuzolaPageMap } from "@buzola/router";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { guardNavigation, useApp } from "../app-context";
 import { BreadcrumbProvider } from "../breadcrumb";
 import { CHROME_LAYOUT } from "../chrome";
@@ -69,6 +69,14 @@ export default function RootLayout() {
   const { isAdmin, me, collections, adminPages, contentTypes, cms, error, reconfigure, confirmNavigation } = useApp();
   const navigate = useNavigate();
   const { pathname } = useRoute();
+  const router = useRouter();
+  // A new screen starts at its top. The DOCUMENT is the scroller (see `chrome-topbar.tsx`), so
+  // without this a screen opened from far down a long list opened scrolled to that offset,
+  // header out of view. Keyed on the PATH: a query change (a filter, a tab) is the same screen.
+  // Layout effect, so the new screen never paints at the old offset first.
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0 });
+  }, [pathname]);
 
   // Every chrome action is a way OUT of the current screen, so it runs through that screen's
   // unsaved-changes guard first (the page editor registers one; with no guard registered
@@ -141,7 +149,7 @@ export default function RootLayout() {
   // on; what this supplies is the URL the BROWSER will resolve a relative href against: the
   // current document, not the origin. Empty when there is no `window`, which makes every
   // href unparseable and so degrades to the safe new-tab default.
-  const basePath = useRouter().basePath;
+  const basePath = router.basePath;
   const documentUrl = typeof window !== "undefined" ? window.location.href : "";
 
   /** Navigate to a nav entry, through the guard. Not inlined into `chrome` below because
@@ -173,6 +181,8 @@ export default function RootLayout() {
     onHome: guarded(() => navigate("home")),
     accountItems,
     onGo,
+    routeHref: (entry) => router.buildPagePath(entry.page, entry.params),
+    homeHref: router.buildPagePath("home"),
     sameTab: (link) => opensInSameTab(link.href, link.target, basePath, documentUrl),
     confirmNavigation,
     children: (

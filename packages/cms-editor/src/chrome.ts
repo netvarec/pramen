@@ -97,6 +97,39 @@ export function readLayoutConfig(host: LayoutHost | undefined): unknown {
  * script runs ahead of the bundle, so it is already set. */
 export const CHROME_LAYOUT: ChromeLayout = resolveLayout(readLayoutConfig(globalThis as LayoutHost));
 
+/** The topbar chrome's options (`topbar` in the shell config). */
+export interface TopbarOptions {
+  /** Show the open record's name beside the brand (the detail crumb). Default `true`. A
+   * deployment whose screens all name their record in their own header turns it off and
+   * keeps the bar to the brand and the nav. */
+  crumb: boolean;
+}
+
+export interface TopbarHost {
+  PRAMEN_CMS_EDITOR?: { topbar?: unknown };
+}
+
+/** Resolve the `topbar` config. Anything unusable falls back to the defaults with a warning,
+ * like `layout`: a typo in a shell config must never take the chrome down. */
+export function resolveTopbarOptions(value: unknown): TopbarOptions {
+  const defaults: TopbarOptions = { crumb: true };
+  if (value === undefined || value === null) return defaults;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    console.warn(`pramen/cms-editor: ignoring unusable \`topbar\` ${JSON.stringify(value)}, expected an object like { crumb: false }.`);
+    return defaults;
+  }
+  const crumb = (value as { crumb?: unknown }).crumb;
+  if (crumb === undefined) return defaults;
+  if (typeof crumb !== "boolean") {
+    console.warn(`pramen/cms-editor: ignoring unusable \`topbar.crumb\` ${JSON.stringify(crumb)}, expected true or false.`);
+    return defaults;
+  }
+  return { crumb };
+}
+
+/** The topbar's options for THIS page load, read like `CHROME_LAYOUT`. */
+export const TOPBAR_OPTIONS: TopbarOptions = resolveTopbarOptions((globalThis as TopbarHost).PRAMEN_CMS_EDITOR?.topbar);
+
 // --- the app bar, and what has to clear it -----------------------------------------------
 //
 // ONE number, read by three modules. The bar at the top of the content column is sticky, and

@@ -59,6 +59,12 @@ export interface ChromeProps {
   /** The deployment's own account-menu rows, in order. Usually empty. */
   accountItems: AccountMenuEntry[];
   onGo: (entry: NavRoute) => boolean;
+  /** The href of a route entry, mount prefix included. Every route entry and the brand are
+   * real `<a href>`s, so middle-click, "open in new tab" and copying the link work; a PLAIN
+   * click is intercepted (`isPlainClick`) and goes through `onGo`/`onHome`, guard included. */
+  routeHref: (entry: NavRoute) => string;
+  /** The href of the editor's home, for the brand. */
+  homeHref: string;
   /** Whether a host link may navigate the CURRENT tab (`opensInSameTab`), applied by the
    * layout because it depends on the router's base path. */
   sameTab: (link: ExtraNavLink) => boolean;
@@ -67,6 +73,23 @@ export interface ChromeProps {
   confirmNavigation: () => boolean;
   /** The global error banner and the routed screen. */
   children: ReactNode;
+}
+
+/** Whether a click on an in-app `<a href>` should be handled by the router: the primary
+ * button with no modifier. Anything else (middle click, Cmd/Ctrl-click for a new tab,
+ * Shift-click for a window) is left to the browser, which is the point of the real link. */
+export function isPlainClick(e: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented?: boolean }): boolean {
+  return !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+}
+
+/** `onClick` for an in-app link: a plain click is routed through `go` (which runs the
+ * unsaved-changes guard), anything else follows the href natively. */
+export function routedClick(go: () => unknown) {
+  return (e: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; defaultPrevented: boolean; preventDefault: () => void }) => {
+    if (!isPlainClick(e)) return;
+    e.preventDefault();
+    go();
+  };
 }
 
 /** Tailwind's `md`, as a media query. Shared so JS and the `md:`-scoped classes that express

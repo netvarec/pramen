@@ -27,9 +27,9 @@
 
 import { Button, Dialog, DialogTrigger, Topbar, UserMenu, UserMenuItem } from "@podoba/react";
 import type { ReactNode } from "react";
-import { APP_BAR_H, BELOW_CHROME_PAD } from "./chrome";
+import { APP_BAR_H, BELOW_CHROME_PAD, TOPBAR_OPTIONS } from "./chrome";
 import { AccountMenu } from "./account-menu";
-import { NavIconSlot, type ChromeProps, type NavRoute } from "./chrome-shared";
+import { NavIconSlot, routedClick, type ChromeProps, type NavRoute } from "./chrome-shared";
 import { BRAND } from "./brand";
 import { useI18n } from "./i18n";
 import { GroupFoldedIcon as CrumbSeparatorIcon, GroupOpenIcon, MenuToggleIcon } from "./icons";
@@ -48,6 +48,8 @@ export function TopbarChrome({
   onHome,
   accountItems,
   onGo,
+  routeHref,
+  homeHref,
   sameTab,
   confirmNavigation,
   children,
@@ -77,16 +79,17 @@ export function TopbarChrome({
             itself keeps `shrink-0`, so shrinkage lands on the crumb, which truncates. */}
         <Topbar.Brand>
           {/* The wordmark is the way back to the top of the admin, as it is on every other
-              site: a `button` (not an `<a>`) so the SPA router handles it. */}
-          <button
-            type="button"
-            onClick={onHome}
+              site: a real link (middle-click and "open in new tab" work), whose plain click
+              the router handles through the guard. */}
+          <a
+            href={homeHref}
+            onClick={routedClick(onHome)}
             aria-label={t("chrome.home", { brand: BRAND.spoken })}
-            className="flex shrink-0 items-baseline gap-1.5 rounded-md px-1 py-0.5 transition-colors hover:bg-surface-muted"
+            className="flex shrink-0 items-baseline gap-1.5 rounded-md px-1 py-0.5 no-underline transition-colors hover:bg-surface-muted"
           >
             <span className="font-semibold text-fg">{BRAND.name}</span>
             {BRAND.suffix ? <span className="text-caption font-normal text-fg-subtle">{BRAND.suffix}</span> : null}
-          </button>
+          </a>
           {/* Only the DETAIL crumb, and only beside the brand.
               The sidebar's app bar carries a two-part trail because its rail is a column of
               a dozen rows and "which section" is worth restating. Here the lit TAB already
@@ -95,8 +98,10 @@ export function TopbarChrome({
               at all, so without this the bar names the section and nothing else.
               In the brand slot rather than a second row: a row that appears only on detail
               screens changes the chrome's height, which every sticky offset below is
-              measured against. */}
-          {crumb ? (
+              measured against.
+              `topbar: { crumb: false }` turns it off for a deployment whose detail screens
+              name their record in their own header. */}
+          {crumb && TOPBAR_OPTIONS.crumb ? (
             // Capped, shrinkable, and gone below `lg`. Three rules for one line of text,
             // because it shares a 77px bar with the nav and it is the half that can be
             // spared: flex shrinkage is proportional to base size, so an unbounded crumb
@@ -119,7 +124,7 @@ export function TopbarChrome({
             hamburger, exactly as gs's does. */}
         <Topbar.Nav aria-label={t("chrome.primaryNav")} className="hidden md:flex">
           {tabs.map((entry) => (
-            <TopbarEntry key={entry.key} entry={entry} active={active} onGo={onGo} sameTab={sameTab} confirm={confirmNavigation} />
+            <TopbarEntry key={entry.key} entry={entry} active={active} routeHref={routeHref} onGo={onGo} sameTab={sameTab} confirm={confirmNavigation} />
           ))}
           {menus.map((section) => (
             // A menu always has a name on its trigger: `topbarNav` folds nothing when there
@@ -154,27 +159,29 @@ export function TopbarChrome({
               {({ close }) => (
                 <div className="flex flex-col gap-4">
                   {sections.map((section) => (
-                    <div key={section.id} className="flex flex-col gap-px">
+                    // A `<nav>` per section, named like the bar's own: the dialog IS the
+                    // primary navigation on a phone, so it is a landmark there too.
+                    <nav key={section.id} aria-label={labelled && section.label ? section.label : t("chrome.primaryNav")} className="flex flex-col gap-px">
                       {labelled ? (
                         <div className="px-2 py-1 text-caption font-medium text-fg-subtle">{section.label}</div>
                       ) : null}
                       {section.entries.map((entry) =>
                         entry.kind === "route" ? (
-                          <button
+                          <a
                             key={entry.key}
-                            type="button"
+                            href={routeHref(entry)}
                             {...(active === entry.key ? { "aria-current": "page" as const } : {})}
-                            className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-compact leading-4 transition-colors hover:bg-surface-muted ${
+                            className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-compact leading-4 no-underline transition-colors hover:bg-surface-muted ${
                               active === entry.key ? "bg-surface-muted font-medium text-fg" : "text-fg-muted"
                             }`}
                             // Navigate FIRST, dismiss only if it went: `onGo` runs the
                             // unsaved-changes guard, and closing ahead of it left someone
                             // who answered "stay" on the dirty screen with the nav gone.
-                            onClick={() => { if (onGo(entry)) close(); }}
+                            onClick={routedClick(() => { if (onGo(entry)) close(); })}
                           >
                             <NavIconSlot icon={entry.icon} />
                             <span className="min-w-0 truncate">{entry.label}</span>
-                          </button>
+                          </a>
                         ) : (
                           <HostLink
                             key={entry.key}
@@ -188,7 +195,7 @@ export function TopbarChrome({
                           </HostLink>
                         ),
                       )}
-                    </div>
+                    </nav>
                   ))}
                   {/* Settings NAVIGATES, so it has to take the dialog with it: this chrome
                       stays mounted across a route change, so the modal (focus trap and
@@ -229,12 +236,14 @@ export function TopbarChrome({
 function TopbarEntry({
   entry,
   active,
+  routeHref,
   onGo,
   sameTab,
   confirm,
 }: {
   entry: NavEntry;
   active: string;
+  routeHref: (entry: NavRoute) => string;
   onGo: (entry: NavRoute) => void;
   sameTab: (link: ExtraNavLink) => boolean;
   confirm: () => boolean;
@@ -248,15 +257,15 @@ function TopbarEntry({
       </Topbar.NavLink>
     );
   }
-  // `asChild` over a `<button>`, not an `<a href>`: these are SPA destinations reached
-  // through the router, and every one of them goes through the unsaved-changes guard first.
+  // A real `<a href>`, so a tab can be middle-clicked or opened in a new tab; its PLAIN click
+  // is routed through `onGo`, which runs the unsaved-changes guard first.
   // `aria-current` alongside the tint, because the tab's only "you are here" cue is a
   // background, invisible to a screen reader and marginal for anyone who cannot see it.
   return (
     <Topbar.NavLink asChild active={active === entry.key}>
-      <button type="button" onClick={() => onGo(entry)} {...(active === entry.key ? { "aria-current": "page" as const } : {})}>
+      <a href={routeHref(entry)} onClick={routedClick(() => onGo(entry))} {...(active === entry.key ? { "aria-current": "page" as const } : {})}>
         {entry.label}
-      </button>
+      </a>
     </Topbar.NavLink>
   );
 }

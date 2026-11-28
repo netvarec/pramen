@@ -66,6 +66,8 @@ declare global {
       /** Optional list controls this deployment turns off: `"mediaSearch"`, `"mediaFilters"`,
        * `"relationSearch"`. See `controls.ts`. */
       hideControls?: unknown;
+      /** Topbar chrome options, e.g. `{ crumb: false }`. See `resolveTopbarOptions` in `chrome.ts`. */
+      topbar?: unknown;
     };
   }
 }
