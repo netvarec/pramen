@@ -32,7 +32,9 @@ there are no backward-compatibility guarantees yet.
   screen declaring `section: { contentType }` is a tab after the status tabs at
   `/types/:slug?section=<slug>`, under the list's own header. `/apps/:slug` redirects there, and
   the screen leaves the main nav, but only while that list is rendered (split by type, no
-  `hidePages`, the type exists); otherwise nothing changes.
+  `hidePages`, the type exists); otherwise nothing changes. While it is a section,
+  `NavContext.sections` has no `app:<slug>` entry for it, so a `transformNav` or a
+  `requiresNav` naming one sees it only when the parent list is not rendered.
 - **`MediaSource.frame` (`@pramen/cms-editor`; docs/decisions/0001, X4).** `"own"` renders a
   media source's `Browser` on the Media screen without the editor's dialog, for a source with its
   own surface; it then owns closing and calls `onCancel`. A throwing own-frame source shows its

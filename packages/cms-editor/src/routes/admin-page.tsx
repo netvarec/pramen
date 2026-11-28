@@ -44,7 +44,8 @@ export default createPage()
     useEffect(() => {
       if (!asSection || !parent || !def) return;
       const search = typeof window === "undefined" ? "" : window.location.search;
-      router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}`, { replace: true });
+      const hash = typeof window === "undefined" ? "" : window.location.hash;
+      router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}${hash}`, { replace: true });
     }, [asSection, parent, def?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
     if (asSection) return <Notice>{t("common.loading")}</Notice>;
 

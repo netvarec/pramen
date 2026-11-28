@@ -19,7 +19,7 @@ export default createPage()
   .params({ slug: "string" })
   .route("/types/:slug")
   .render(function ContentTypeRoute({ params }) {
-    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages } = useApp();
+    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages, adminPagesReady } = useApp();
     const navigate = useNavigate();
     const search = useSearchParams<Record<string, string | string[]>>();
     const sectionParam = typeof search[SECTION_PARAM] === "string" ? search[SECTION_PARAM] : null;
@@ -46,6 +46,10 @@ export default createPage()
     // The custom screens shown as sections of this type (X5, see `type-sections.ts`), and the
     // one `?section=` opens. A slug that names none of them (stale, or not this caller's) falls
     // back to the list rather than to an error: the list is what the address is about.
+    // A cold load of `?section=` waits for the listing rather than rendering the list in the
+    // meantime: that would fetch pages nobody asked for and let the list consume an intent
+    // (`?intent=create`) meant for the section's screen.
+    if (sectionParam !== null && !adminPagesReady) return <Notice>{t("common.loading")}</Notice>;
     const sections = sectionsOf(adminPages, type.slug);
     const open = sections.find((s) => s.slug === sectionParam);
     if (open) {
