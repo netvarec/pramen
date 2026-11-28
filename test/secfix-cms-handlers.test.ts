@@ -261,3 +261,27 @@ describe("cmsBootstrap checks option sources like collections do", () => {
     expect(warned.some((w) => w.includes("lookupCampaigns"))).toBe(true);
   });
 });
+
+describe("countMedia counts what listMedia lists", () => {
+  test("per kind and overall, trash excluded, an unknown kind refused", async () => {
+    const { mk, call, driver } = await setup();
+    // A legacy row with no projected `contentType` belongs to `other`, as `listMedia` files it.
+    const rows: [string, string | null][] = [["1", "image/png"], ["2", "image/jpeg"], ["3", "video/mp4"], ["4", "application/pdf"], ["5", "font/woff2"], ["6", null], ["7", "image/gif"]];
+    for (const [n, ct] of rows) {
+      await driver.exec(`INSERT INTO "cms_media" ("id", "file", "contentType") VALUES (?, ?, ?)`, [
+        `00000000-0000-4000-8000-00000000000${n}`,
+        JSON.stringify({ key: `main/media/${n}`, size: 1, contentType: ct ?? "" }),
+        ct,
+      ]);
+    }
+    await call("deleteMedia", mk(EDITOR), { id: "00000000-0000-4000-8000-000000000007" });
+    const ed = mk(EDITOR);
+    for (const kind of [undefined, "image", "video", "audio", "document", "other"]) {
+      const listed = (await call("listMedia", ed, kind ? { kind } : {})).length;
+      expect(await call("countMedia", ed, kind ? { kind } : {}), String(kind)).toBe(listed);
+    }
+    expect(await call("countMedia", ed, {})).toBe(6);
+    expect(await call("countMedia", ed, { kind: "image" })).toBe(2);
+    await expect(call("countMedia", ed, { kind: "sculpture" })).rejects.toThrow(/kind must be one of/);
+  });
+});

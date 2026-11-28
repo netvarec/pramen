@@ -156,3 +156,24 @@ describe("listPages({ status })", () => {
     expect(parse({ status: many.slice(0, PAGE_STATUS_FILTER_MAX) })).toEqual({ status: many.slice(0, PAGE_STATUS_FILTER_MAX) });
   });
 });
+
+describe("countPages", () => {
+  // The number must be the length of the list it labels, for every filter, trash excluded.
+  test("counts exactly what listPages lists, for the same filter", async () => {
+    const { list, call, ed } = await setup();
+    for (const input of [{}, { status: "published" }, { status: ["draft", "review"] }, { contentType: "article" }, { contentType: "page", status: "published" }, { contentType: "nope" }, { status: [] }]) {
+      expect(await call("countPages", ed, input), JSON.stringify(input)).toBe((await list(input)).length);
+    }
+    // The trashed page is in no count.
+    expect(await call("countPages", ed, {})).toBe(6);
+  });
+
+  test("validates like listPages and is gated like it", async () => {
+    const { call } = await setup();
+    const h = createCmsHandlers() as unknown as Record<string, H>;
+    expect(() => h.countPages!.input!({ status: 3 })).toThrow(expect.objectContaining({ status: 400 }));
+    expect(() => h.countPages!.input!({ contentType: 1 })).toThrow(expect.objectContaining({ status: 400 }));
+    expect(h.countPages!.auth).toEqual(h.listPages!.auth);
+    await expect(call("countPages", { identity: null, db: null }, {})).rejects.toThrow(/forbidden/);
+  });
+});
