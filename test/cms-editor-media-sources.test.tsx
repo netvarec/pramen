@@ -22,6 +22,7 @@ import {
   MediaPickerContent,
   mediaSourceActions,
   MediaSourceBrowser,
+  MediaSourceDialog,
   sourceTab,
 } from "../packages/cms-editor/src/media-source-ui";
 import { mediaSources } from "../packages/cms-editor/src/media-sources";
@@ -178,5 +179,42 @@ describe("the call a source is handed", () => {
     const detached = editorCall(client);
     expect(await detached<string>("importFromGs", { assetId: "a1" })).toBe("media-3");
     expect(calls).toEqual([["rpc", "importFromGs", { assetId: "a1" }]]);
+  });
+});
+
+// X4 (docs/decisions/0001): a source that brings its own surface gets no editor dialog around it
+// on the Media screen; the default keeps the editor's dialog.
+describe("MediaSource.frame", () => {
+  const Browser = () => null;
+  const props = { call: async () => null as never, onClose: () => {}, onImported: () => {} };
+
+  test("frame: own renders the source's browser alone, in library mode, wired to close and import", () => {
+    const el = MediaSourceDialog({ ...props, source: { id: "own", label: "Own", Browser, frame: "own" } }) as ReactElement<Record<string, unknown>>;
+    expect(el.type).toBe(MediaSourceBrowser);
+    expect(el.props).toMatchObject({ mode: "library", onCancel: props.onClose, onDone: props.onImported });
+  });
+
+  // A source with its own surface that throws drew no surface and gave no way out, so its
+  // error goes into the editor's dialog, which closes.
+  test("frame: own puts a failing source's error in a closable dialog", () => {
+    const el = MediaSourceDialog({ ...props, source: { id: "own", label: "Own", Browser, frame: "own" } }) as ReactElement<{ failureFrame: (n: ReactElement) => ReactElement }>;
+    const framed = el.props.failureFrame(<p>boom</p>);
+    expect(framed.type).not.toBe("p");
+    expect((framed.props as { isDismissable?: boolean }).isDismissable).toBe(true);
+  });
+
+  test("PanelBoundary wraps its failure message in `frame` when given one", () => {
+    const boundary = new PanelBoundary({ slug: "s", children: null, frame: (box) => <section data-framed="yes">{box}</section> });
+    boundary.state = { failure: "boom" };
+    const html = renderToStaticMarkup(boundary.render() as ReactElement);
+    expect(html).toContain('data-framed="yes"');
+    expect(html).toContain("boom");
+  });
+
+  test("the default (and frame: editor) keeps the editor's dialog", () => {
+    for (const frame of [undefined, "editor"] as const) {
+      const el = MediaSourceDialog({ ...props, source: { id: "s", label: "S", Browser, ...(frame ? { frame } : {}) } }) as ReactElement;
+      expect(el.type).not.toBe(MediaSourceBrowser);
+    }
   });
 });

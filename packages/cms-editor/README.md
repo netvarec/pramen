@@ -515,6 +515,11 @@ A few things the contracts decide for you, so a theme does not have to rediscove
   reloading the library. Sources appear wherever upload does. The browser renders inside an
   error boundary, so a throw costs its tab or dialog. With no sources (the default) the picker
   has no tabs and the Media screen no extra actions.
+  A source that brings its OWN surface (a design system's asset browser with its own dialog)
+  sets `frame: "own"`: on the Media screen the editor then renders its `Browser` alone, with no
+  dialog around it, and the source owns closing, Esc included, by calling `onCancel`. If it
+  throws, its error is shown in the editor's dialog so there is still a way out. In a field's
+  picker a source is a tab whatever `frame` says.
 
   ```tsx
   // src/admin/media-sources.tsx

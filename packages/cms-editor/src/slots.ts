@@ -271,6 +271,13 @@ export interface MediaSource {
   /** The source's browser. Rendered inside an error boundary, so a throw in it costs that tab
    * or dialog, not the editor. */
   Browser: ComponentType<MediaSourceProps>;
+  /**
+   * Who draws the frame around `Browser` on the Media screen (`mode: "library"`). `"editor"`,
+   * the default, puts it in the editor's dialog; `"own"` renders `Browser` alone, for a source
+   * that brings its own dialog or sheet, and that source then owns closing (Esc included) and
+   * must call `onCancel`. In a media field's picker a source is always a tab, whatever this says.
+   */
+  frame?: "editor" | "own";
 }
 
 // --- account -------------------------------------------------------------------------------

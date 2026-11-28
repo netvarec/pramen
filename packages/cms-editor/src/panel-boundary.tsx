@@ -22,6 +22,9 @@ interface Props {
   /** Named in the message, since a deployment with three panels needs to know which one. */
   slug: string;
   children: ReactNode;
+  /** Wrap the failure message, for a child that was its own surface: a media source with
+   * `frame: "own"` that throws has no dialog left to close, so the message is put in one. */
+  frame?: (failure: ReactNode) => ReactNode;
 }
 
 interface State {
@@ -59,11 +62,12 @@ export class PanelBoundary extends Component<Props, State> {
 
   override render(): ReactNode {
     if (this.state.failure === null) return this.props.children;
-    return (
+    const box = (
       <div role="alert" className="rounded-panel border border-border bg-surface-card px-6 py-5 text-sm text-fg-muted">
         <p className="mb-1 text-fg">{rich(t("panel.failed", { slug: this.props.slug }), { strong: (s) => <strong>{s}</strong> })}</p>
         <p className="font-mono text-caption">{this.state.failure}</p>
       </div>
     );
+    return this.props.frame ? this.props.frame(box) : box;
   }
 }
