@@ -161,6 +161,8 @@ export interface EntryLabels {
   /** The create action and the create dialog's title: "New article", "Nový článek". The
    * button renders it after a "+". */
   newItem?: string;
+  /** One sentence under the create dialog's title, what this kind of entry is for. */
+  createDescription?: string;
   /** The noun a count uses, per plural category of the editor's language, WITHOUT the number:
    * `{ one: "článek", few: "články", many: "článku", other: "článků" }`. `other` is required;
    * a category left out uses it. */

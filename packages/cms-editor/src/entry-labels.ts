@@ -50,6 +50,13 @@ export function declaredNewItem(entry: { labels?: EntryLabels | null } | null | 
   return newItem(entry?.labels);
 }
 
+/** The create dialog's description for a type that declared `createDescription`, else
+ * `undefined` (no description). */
+export function declaredCreateDescription(entry: { labels?: EntryLabels | null } | null | undefined): string | undefined {
+  const value = entry?.labels?.createDescription;
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
 /** The page list's count forms: the type's nouns, else "N pages total" / "N záznamů". */
 export function pageCountForms(type: { labels?: EntryLabels | null } | null | undefined, i18n: I18n = getI18n()): PluralForms {
   const nouns = countNouns(type?.labels);

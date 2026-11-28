@@ -12,7 +12,7 @@ import { CONTROL, FieldForm, formatWhen, fromLocalInput, slugify, toLocalInput }
 import { BELOW_APP_BAR, BELOW_PAGE_TOOLBAR, CONTENT, INSPECTOR_MAX_H, PAGE_TOOLBAR_H, ROW, WRAP } from "./chrome";
 import { getI18n, t, useI18n, type TextKey } from "./i18n";
 import { rich } from "./i18n/rich";
-import { collectionCountForms, collectionNewButton, declaredNewItem, pageCountForms, pageNewButton } from "./entry-labels";
+import { collectionCountForms, collectionNewButton, declaredCreateDescription, declaredNewItem, pageCountForms, pageNewButton } from "./entry-labels";
 import { listSummary, LoadFailed, rowLabel, usePagedList, type ListPhase } from "./list-state";
 import { useCrumb } from "./breadcrumb";
 import { PageHeader } from "./page-header";
@@ -644,6 +644,8 @@ function CreatePage({ api, type, onClose, onCreated }: {
         declaredNewItem(type ?? cts.find((c) => c.id === typeId) ?? (cts.length === 1 ? cts[0] : undefined)) ??
         rich(type ? t("createPage.titleInType", { type: type.name }) : t("createPage.title"), { dim: (s) => <Dim>{s}</Dim> })
       }
+      // The type's own sentence about what this entry is for, when it declared one.
+      description={declaredCreateDescription(type ?? cts.find((c) => c.id === typeId) ?? (cts.length === 1 ? cts[0] : undefined))}
     >
       {/* `m-auto`, not `mx-auto`: `size="full"` makes the dialog body a flex column, so auto
           margins on both axes centre the form IN the canvas. Pinned to the top it read as a
