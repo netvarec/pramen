@@ -403,7 +403,7 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
           </div>
         ) : null}
       </div>
-      {creating ? <CreatePage api={api} type={type} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); list.reload(); }} onError={onError} /> : null}
+      {creating ? <CreatePage api={api} type={type} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); list.reload(); }} /> : null}
     </>
   );
 }
@@ -413,8 +413,6 @@ function CreatePage({ api, type, onClose, onCreated }: {
   type?: ContentType;
   onClose: () => void;
   onCreated: () => void;
-  /** @deprecated Unused: the dialog shows its own errors. Kept so callers need no change. */
-  onError?: (s: string) => void;
 }) {
   // The app context already holds this list: a second fetch per modal open is a second
   // cache of one list in one tree, with its own error policy.
@@ -502,12 +500,18 @@ function CreatePage({ api, type, onClose, onCreated }: {
             ))}
           </div>
         </div>
-        <Input label={t("createPage.titleLabel")} autoFocus isRequired isDisabled={busy} value={title} onChange={setTitle} />
-        <Input label={t("createPage.slugLabel")} isDisabled={busy} value={slug} onChange={setSlug} placeholder={slugify(title)} />
+        {/* Read-only, not disabled, while sending: a disabled control cannot hold focus, so the
+            field Enter was pressed in would drop focus to <body>, and after an error the reader
+            would no longer be at the field to correct. The `busy` guard stops a second submit. */}
+        <Input label={t("createPage.titleLabel")} autoFocus isRequired validationBehavior="aria" isReadOnly={busy} value={title} onChange={setTitle} />
+        <Input label={t("createPage.slugLabel")} isReadOnly={busy} value={slug} onChange={setSlug} placeholder={slugify(title)} />
         {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
         <div className="mt-2 flex justify-end gap-2">
-          <Button variant="ghost" onPress={onClose} isDisabled={busy}>{t("createPage.cancel")}</Button>
-          <Button type="submit" isDisabled={busy || !typeId || !title.trim()}>{t("common.create")}</Button>
+          {/* Left enabled: ✕, Esc and an outside click close the dialog anyway, so closing while
+              it sends is the reader's choice, and the result then lands in the list's reload. */}
+          <Button variant="ghost" onPress={onClose}>{t("createPage.cancel")}</Button>
+          {/* `isPending`, not disabled, for the same focus reason; it also announces the wait. */}
+          <Button type="submit" isPending={busy} isDisabled={!typeId || !title.trim()}>{t("common.create")}</Button>
         </div>
       </form>
     </Modal>
@@ -2695,12 +2699,15 @@ function InviteUser({ api, onClose, onInvited }: { api: Api; onClose: () => void
     >
       {/* A real form, so Enter in either field submits. */}
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void invite(); }}>
-        <Input label={t("invite.email")} type="email" autoFocus isRequired isDisabled={busy} value={email} onChange={setEmail} placeholder={t("invite.emailPlaceholder")} />
-        <Input label={t("invite.roles")} isDisabled={busy} value={roles} onChange={setRoles} placeholder="editor" />
+        {/* Read-only while sending (see CreatePage). `validationBehavior="aria"`: native
+            validation of `type="email"` would show the BROWSER's message in the browser's
+            language; the server checks the address and its message is the editor's. */}
+        <Input label={t("invite.email")} type="email" autoFocus isRequired validationBehavior="aria" isReadOnly={busy} value={email} onChange={setEmail} placeholder={t("invite.emailPlaceholder")} />
+        <Input label={t("invite.roles")} isReadOnly={busy} value={roles} onChange={setRoles} placeholder="editor" />
         {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
         <div className="mt-2 flex justify-end gap-2">
-          <Button variant="ghost" onPress={onClose} isDisabled={busy}>{t("common.cancel")}</Button>
-          <Button type="submit" isDisabled={busy || !email.trim()}>{busy ? t("invite.sending") : t("invite.send")}</Button>
+          <Button variant="ghost" onPress={onClose}>{t("common.cancel")}</Button>
+          <Button type="submit" isPending={busy} isDisabled={!email.trim()}>{busy ? t("invite.sending") : t("invite.send")}</Button>
         </div>
       </form>
     </Modal>
