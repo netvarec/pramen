@@ -192,8 +192,11 @@ export class Api {
    * `PAGE_LIST_COLUMNS` is the projection the list screen actually renders. The full page row
    * carries every SEO column, the schedule stamps and the whole `fields` bag; asking for all
    * of it to draw five columns is the D1-over-RPC shape that made lists hang (GitHub #22).
-   * The editor fetches a whole page by id (`getPageById`) when it needs the wide row. */
-  listPages = (opts: { contentType?: string; limit?: number; offset?: number } = {}) =>
+   * The editor fetches a whole page by id (`getPageById`) when it needs the wide row.
+   *
+   * `status` narrows by workflow status on the server; send it only when
+   * `cms.pagesByStatus` says the server understands it (an older one ignores it). */
+  listPages = (opts: { contentType?: string; status?: string | string[]; limit?: number; offset?: number } = {}) =>
     this.call<Page[]>("listPages", { ...opts, select: [...PAGE_LIST_COLUMNS] });
   /** One page, wide, by id: what the page editor opens. Resolving an id against `listPages`
    * instead can miss: that list is capped, and the editor lists one content type per tab. */

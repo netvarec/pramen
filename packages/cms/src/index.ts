@@ -4623,21 +4623,35 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
      * is the whole CMS", and neither can an EMPTY one, which is why the check below is
      * `=== undefined` and not a falsy test.
      *
+     * `status` narrows by workflow status, for the same reason as `contentType`: a status tab
+     * filtering a capped list client-side loses every match past the cap, and scanning the
+     * whole list page by page to avoid that costs one round trip per page. One status or a
+     * list of them (a "drafts" tab may want `["draft", "review"]`). Like an unknown slug, an
+     * unknown status or an EMPTY list matches nothing, never everything. Trashed pages stay
+     * out either way: the read scope hides them before this filter applies.
+     *
      * `limit`/`offset` page the list. Without them the caller cannot tell a full first page
      * from the whole table, and the editor's header reports the cap as if it were the total.
      * `select` narrows the projection: a list screen needs five columns, not the widest row
      * in the CMS, and on the D1 store every unasked-for column crosses RPC. */
     listPages: query(
-      async (ctx, input: { contentType?: string; limit?: number; offset?: number; select?: string[] }) => {
+      async (ctx, input: { contentType?: string; status?: string | string[]; limit?: number; offset?: number; select?: string[] }) => {
         // ONE query, not two: `where` traverses the `type` belongsTo the schema already
         // declares, so the slug is resolved by a subquery. That also gives the unknown-slug
         // invariant for free (an empty subquery matches nothing) and, unlike a hand-rolled
         // lookup in cms_content_types, does not THROW for a policy set that grants cms_pages
         // but not the types table.
-        const where = input?.contentType === undefined ? undefined : { type: { slug: input.contentType } };
+        const where: Record<string, unknown> = {};
+        if (input?.contentType !== undefined) where.type = { slug: input.contentType };
+        if (input?.status !== undefined) {
+          // An empty `in` would compile to SQL that matches nothing, which is the rule, but
+          // say so here rather than lean on how the engine renders `IN ()`.
+          if (Array.isArray(input.status) && input.status.length === 0) return [];
+          where.status = Array.isArray(input.status) ? { in: input.status } : input.status;
+        }
         return cdb(ctx).find({
           from: "cms_pages",
-          where,
+          where: Object.keys(where).length ? where : undefined,
           orderBy: { column: "createdAt", dir: "desc" },
           limit: Math.min(input?.limit ?? PAGE_LIST_LIMIT, PAGE_LIST_MAX_LIMIT),
           offset: input?.offset ?? 0,
@@ -4651,11 +4665,15 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
         // keys it knows: a host scoping cms_pages with `$input("someKey")` had its marker
         // resolving against `{}` (the scope collapsing to nothing) the moment this handler
         // grew a parser.
-        input: (raw): { contentType?: string; limit?: number; offset?: number; select?: string[] } => {
+        input: (raw): { contentType?: string; status?: string | string[]; limit?: number; offset?: number; select?: string[] } => {
           const o = asObj(raw);
           const out: Record<string, unknown> = { ...o };
           if (o.contentType === undefined || o.contentType === null) delete out.contentType;
           else if (typeof o.contentType !== "string") throw new BadRequest("contentType must be a string");
+          if (o.status === undefined || o.status === null) delete out.status;
+          else if (typeof o.status !== "string" && !(Array.isArray(o.status) && o.status.every((s) => typeof s === "string"))) {
+            throw new BadRequest("status must be a string or an array of strings");
+          }
           for (const k of ["limit", "offset"] as const) {
             if (o[k] === undefined || o[k] === null) { delete out[k]; continue; }
             if (typeof o[k] !== "number" || !Number.isInteger(o[k]) || (o[k] as number) < 0) throw new BadRequest(`${k} must be a non-negative integer`);
@@ -4924,6 +4942,10 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       defaultLocale,
       multilingual: locales.length > 1,
       pagesByType: true as const,
+      // `listPages` understands `status`. Same reason as `pagesByType`: an older server
+      // passes the unknown key through and answers with every status, so a status tab
+      // trusting it would list drafts under "Published". Absent ⇒ no server-side status tabs.
+      pagesByStatus: true as const,
       // Same kind of declaration as `pagesByType`, for the same reason: an OLDER server has
       // no menu/redirect/taxonomy/widget handlers at all, and a nav section whose every
       // screen 404s is worse than one that is absent. Fails closed by being absent there.
