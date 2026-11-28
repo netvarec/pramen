@@ -16,6 +16,10 @@ there are no backward-compatibility guarantees yet.
 
 ### Changed
 
+- **The open page lights its content type in the nav (`@pramen/cms-editor`).** On a deployment
+  split by content type, `/pages/:id` used to light nothing; it now lights `type:<slug>` once the
+  page has loaded. `NavContext.active` holds that key, which a `transformNav` hook sees.
+
 - **The editor's nav entries and brand are real links (`@pramen/cms-editor`).** Both chromes
   (and the topbar's phone dialog) render route entries and the brand as `<a href>`, so
   middle-click and "open in new tab" work; a plain click still routes through the

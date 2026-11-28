@@ -17,7 +17,7 @@
 import { Outlet, useNavigate, useRoute, useRouter, type BuzolaPageMap } from "@buzola/router";
 import { useState } from "react";
 import { guardNavigation, useApp } from "../app-context";
-import { BreadcrumbProvider } from "../breadcrumb";
+import { BreadcrumbProvider, NavSectionProvider } from "../breadcrumb";
 import { CHROME_LAYOUT } from "../chrome";
 import { ErrorBanner, SidebarChrome } from "../chrome-sidebar";
 import { TopbarChrome } from "../chrome-topbar";
@@ -95,12 +95,19 @@ export default function RootLayout() {
   // …and the active Block Kit page, under /apps/:slug.
   const appSlug = segmentAt(pathname, "/apps/");
 
-  // "Pages" stays lit while editing a page (/pages/:id) too, but only on a deployment that
-  // still HAS a pooled Pages entry. Split by type, the page editor lights nothing: the route
-  // carries a page id and nothing else, so which type's entry to light isn't knowable here
-  // without fetching the page the editor is already fetching.
+  // The nav key a mounted screen published because its route cannot say it (see
+  // `useNavSection`): the page editor publishes `type:<slug>` of the page it loaded.
+  const [detailSection, setDetailSection] = useState<string | null>(null);
+
+  // "Pages" stays lit while editing a page (/pages/:id) too, on a deployment that still HAS a
+  // pooled Pages entry. Split by type, the route carries a page id and nothing else, so the
+  // page editor publishes its type once it has loaded the page, and that entry is lit
+  // (docs/decisions/0001, X6). Until then, or for a page whose type is gone, nothing is.
+  // `NavContext.active` therefore holds `type:<slug>` on `/pages/:id` there, which is what
+  // `transformNav` sees.
   const active = collectionSlug ? `col:${collectionSlug}`
     : typeSlug ? `type:${typeSlug}`
+    : pathname.startsWith("/pages/") && detailSection ? detailSection
     : appSlug ? `app:${appSlug}`
     : pathname.startsWith("/pages") || pathname === "/" ? "pages"
     : pathname.startsWith("/media") ? "media"
@@ -192,9 +199,11 @@ export default function RootLayout() {
     children: (
       <>
         {error ? <ErrorBanner error={error} /> : null}
-        <BreadcrumbProvider publish={setCrumb}>
-          <Outlet />
-        </BreadcrumbProvider>
+        <NavSectionProvider publish={setDetailSection}>
+          <BreadcrumbProvider publish={setCrumb}>
+            <Outlet />
+          </BreadcrumbProvider>
+        </NavSectionProvider>
       </>
     ),
   };

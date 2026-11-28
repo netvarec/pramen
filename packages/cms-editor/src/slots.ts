@@ -342,7 +342,9 @@ export interface AccountMenuProps {
 export interface NavContext {
   /** The grouped nav, in order, BEFORE any transform. */
   sections: NavSection[];
-  /** The key of the entry lit for the current route, or `""`. */
+  /** The key of the entry lit for the current route, or `""`. On a deployment split by content
+   * type, while a page is open (`/pages/:id`) it is that page's type, `type:<slug>`, once the
+   * page has loaded (it was `""` before). */
   active: string;
   isAdmin: boolean;
   /** The signed-in user as the server resolved them. `null` while that call is in flight. */
