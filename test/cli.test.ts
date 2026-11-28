@@ -54,6 +54,7 @@ describe("pramen cli", () => {
     // not incidental.
     expect(ids).toEqual([
       "cms:2026-09-04-media-projection-columns",
+      "cms:2026-11-28-media-file-key",
       "pramen:iso-timestamps",
       "2026-09-03-backfill-note-meta",
       "2026-09-03-normalize-signup-status",

@@ -29,6 +29,18 @@ there are no backward-compatibility guarantees yet.
   project brings its own `mediaFile`. A reviewer-only session no longer sees Save and Delete on
   a file. `Media.file.filename` is typed `string | null`, as the server stores it.
 
+### Fixed
+
+- **One media row per stored file is now a database guarantee (`@pramen/cms`).** `cms_media`
+  gains `fileKey`, the storage key projected out of `file`, under a unique index. `createMedia`
+  checked for a duplicate and then inserted; on D1 those are two statements, so two
+  registrations of the same upload that overlapped (a retry while the first was still running)
+  could both pass the check and leave two rows on one object, and purging either deleted the
+  other's bytes. The second insert now fails on the index and is answered like any duplicate
+  (400). A new `cmsMigrations` entry (`cms:2026-11-28-media-file-key`) fills the column for
+  existing rows: where a store already holds such a pair, only the oldest row gets the key and
+  the others stay NULL, so the backfill cannot fail the boot.
+
 ### Changed
 
 - **The open page lights its content type in the nav (`@pramen/cms-editor`).** On a deployment

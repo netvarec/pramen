@@ -1274,6 +1274,14 @@ export const cmsSchema = {
       filename: indexed(t.text()),
       contentType: indexed(t.text()),
       size: t.int(),
+      // The storage key, projected out of `file` and UNIQUE: what makes "one row per blob" a
+      // database guarantee. `createMedia` checks for a duplicate before inserting, but on D1 the
+      // check and the insert are separate statements, so two registrations of the same upload
+      // that overlap (a retry while the first is still running) could both pass the check and
+      // insert two rows sharing one object; purging either would then delete the other's bytes.
+      // With this index the second insert fails and is answered like any duplicate. Nullable:
+      // rows from before it existed are filled by `cmsMigrations`, and a NULL never collides.
+      fileKey: unique(t.text()),
       alt: t.text(),
       // Soft delete, as on cms_pages. The R2 OBJECT is deliberately kept while a media row
       // is trashed: deleting the bytes would make restore a lie. `purgeMedia` drops both.
@@ -2234,6 +2242,11 @@ interface CmsDb {
 const cdb = (ctx: HandlerContext): CmsDb => ctx.db as unknown as CmsDb;
 
 const notFound = (what: string) => new PramenError(`${what} not found`, 404, "not_found");
+
+/** Whether a storage error is a unique-index violation. SQLite's own wording, which both the
+ * DO's SQLite and D1 pass through (D1 behind a `D1_ERROR:` prefix). */
+// DO SQLite, D1 ("D1_ERROR: UNIQUE constraint failed: ...") and bun:sqlite all word it this way.
+const isUniqueViolation = (e: unknown): boolean => /UNIQUE constraint failed/i.test(e instanceof Error ? e.message : String(e));
 const asObj = (v: unknown): FieldValues => (v && typeof v === "object" ? (v as FieldValues) : {});
 /**
  * An ISO-8601 UTC instant: the ONE format every timestamp this package writes by hand is
@@ -4362,13 +4375,22 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       };
       // The projection columns go in beside `file`, from the SAME resolved values, never
       // from `input`, which is the client's claim about a blob it has just uploaded.
-      return cdb(ctx).insert("cms_media", {
-        file,
-        filename: file.filename ?? null,
-        contentType: file.contentType ?? null,
-        size: file.size ?? null,
-        alt: input.alt ?? null,
-      });
+      try {
+        return await cdb(ctx).insert("cms_media", {
+          file,
+          filename: file.filename ?? null,
+          contentType: file.contentType ?? null,
+          size: file.size ?? null,
+          fileKey: file.key,
+          alt: input.alt ?? null,
+        });
+      } catch (e) {
+        // A registration of the same key that overlapped this one got its row in first (the
+        // check above is not atomic with this insert on D1): the unique `fileKey` refused the
+        // second row, so this is the same duplicate the check reports, not a 500.
+        if (isUniqueViolation(e)) throw new BadRequest("this file is already in the media library");
+        throw e;
+      }
     }, {
       ...editor,
       input: (raw): { ref: FileRef; alt?: string } => {
@@ -7223,6 +7245,40 @@ export const cmsMigrations: readonly DataMigration[] = [
           contentType: typeof ref.contentType === "string" ? ref.contentType : null,
           size: typeof ref.size === "number" ? ref.size : null,
         });
+      }
+    },
+  },
+  {
+    // Fill `cms_media.fileKey` (the unique storage key) for rows registered before it existed.
+    // A store may ALREADY hold two rows for one key (the race the index now prevents): only the
+    // OLDEST row of each key gets it, the others keep NULL, which the unique index allows, so
+    // this can never fail on them (a failing data migration would stop the boot). Those
+    // leftovers are what they were before; purging one still deletes the shared object.
+    id: "cms:2026-11-28-media-file-key",
+    async up({ db, driver }: MigrationContext<typeof cmsSchema>) {
+      const d = driver.dialect;
+      const t = d.id("cms_media");
+      const key = (alias: string) => `json_extract(${alias}.${d.id("file")}, '$.key')`;
+      try {
+        await driver.exec(
+          `UPDATE ${t} SET ${d.id("fileKey")} = ${key(t)} ` +
+            `WHERE ${d.id("fileKey")} IS NULL AND ${key(t)} IS NOT NULL ` +
+            `AND ${d.id("id")} = (SELECT m2.${d.id("id")} FROM ${t} m2 WHERE ${key("m2")} = ${key(t)} ORDER BY m2.${d.id("createdAt")}, m2.${d.id("id")} LIMIT 1) ` +
+            `AND NOT EXISTS (SELECT 1 FROM ${t} m3 WHERE m3.${d.id("fileKey")} = ${key(t)})`,
+          [],
+        );
+        return;
+      } catch {
+        // No JSON1 (see the migration above): walk the rows through the ORM instead.
+      }
+      const rows = await db.find({ from: "cms_media", where: { fileKey: { isNull: true } }, orderBy: { column: "createdAt" } });
+      const taken = new Set((await db.find({ from: "cms_media", where: { fileKey: { isNull: false } }, select: ["fileKey"] })).map((r) => String(r.fileKey)));
+      for (const row of rows) {
+        const file = row.file;
+        const k = file && typeof file === "object" && !Array.isArray(file) ? (file as { key?: unknown }).key : undefined;
+        if (typeof k !== "string" || taken.has(k)) continue;
+        taken.add(k);
+        await db.update("cms_media", String(row.id), { fileKey: k });
       }
     },
   },
