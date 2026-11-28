@@ -11,7 +11,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { defineSchema } from "../packages/server/src/sdk/schema";
-import { role } from "../packages/server/src/sdk/acl";
+import { allow, policy, role } from "../packages/server/src/sdk/acl";
 import { authorizeHandler } from "../packages/server/src/sdk/handlers";
 import { compileAcl } from "../packages/server/src/runtime/acl";
 import { Db } from "../packages/server/src/runtime/db";
@@ -71,7 +71,7 @@ async function setup() {
   }
 
   const list = async (input: Record<string, unknown>) => ((await call("listPages", ed, input)) as { slug: string }[]).map((p) => p.slug).sort();
-  return { list, call, ed, ids: { draft, review, rejected, published, archived, trashed, news } };
+  return { list, call, ed, driver, schema, ids: { draft, review, rejected, published, archived, trashed, news } };
 }
 
 describe("listPages({ status })", () => {
@@ -165,6 +165,27 @@ describe("countPages", () => {
       expect(await call("countPages", ed, input), JSON.stringify(input)).toBe((await list(input)).length);
     }
     // The trashed page is in no count.
+    expect(await call("countPages", ed, {})).toBe(6);
+  });
+
+  test("a narrower row scope counts only what that caller can list", async () => {
+    // The no-leak property itself: a caller who may read only published pages gets the count
+    // of exactly those, never the editor's number.
+    const { call, ed, driver, schema } = await setup();
+    const narrow = compileAcl([
+      role("limited", [
+        policy("limited:pages", "cms_pages", "read", { where: { status: "published", deletedAt: { isNull: true } } }),
+        policy("limited:types", "cms_content_types", "read", allow()),
+      ]),
+    ]);
+    const identity = { userId: "lim", roles: ["limited"] };
+    const lim = { db: new Db(driver, { acl: narrow, identity, schema } as never, schema), env: {}, identity, tenant: "main" };
+    const h = createCmsHandlers() as unknown as Record<string, H>;
+    const run = (name: string, input: unknown) => h[name]!.run(lim, h[name]!.input!(input));
+    for (const input of [{}, { contentType: "page" }, { status: ["draft", "published"] }]) {
+      expect(await run("countPages", input), JSON.stringify(input)).toBe((await run("listPages", input)).length);
+    }
+    expect(await run("countPages", {})).toBe(2);
     expect(await call("countPages", ed, {})).toBe(6);
   });
 

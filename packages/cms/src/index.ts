@@ -2226,12 +2226,9 @@ interface CmsDb {
      * column is a 403), so it is safe to build one from caller input. */
     select?: readonly string[];
   }): Promise<Array<Record<string, unknown>>>;
-  /** An aggregate under the caller's read scope (`Db.aggregate`). */
-  aggregate(spec: {
-    from: string;
-    where?: Record<string, unknown>;
-    aggregations: Record<string, { fn: "count" | "sum" | "avg" | "min" | "max"; column?: string }>;
-  }): Promise<Array<Record<string, number | string | null>>>;
+  /** How many rows the caller's read scope admits under `where` (`Db.count`): the set `find`
+   * would return, uncapped. */
+  count(spec: { from: string; where?: Record<string, unknown> }): Promise<number>;
   insert(table: string, values: Record<string, unknown>): Promise<Record<string, unknown>>;
   update(table: string, id: string, patch: Record<string, unknown>): Promise<Record<string, unknown> | undefined>;
   delete(table: string, id: string): Promise<boolean>;
@@ -4432,8 +4429,12 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
      * kind rule `listMedia` filters by, so a number always matches the grid it labels. Paging
      * `listMedia` to count would stop at its cap of 200. */
     countMedia: query(async (ctx, input: { kind?: MediaKind }) => {
-      const [row] = await cdb(ctx).aggregate({ from: "cms_media", where: mediaKindWhere(input?.kind), aggregations: { n: { fn: "count" } } });
-      return Number(row?.n ?? 0);
+      // Cost: each call is one scan (a kind is a case-insensitive `LIKE`, which cannot use the
+      // `contentType` index), so an overview showing every kind pays six, and on D1 each is
+      // billed as rows read. Fine at library sizes; if it ever is not, one `groupBy:
+      // "contentType"` count bucketed in JS would do it, with a test pinning that JS rule to
+      // `mediaKindWhere`.
+      return cdb(ctx).count({ from: "cms_media", where: mediaKindWhere(input?.kind) });
     }, {
       ...viewer,
       // An unknown kind is a 400 here, not "all": a count labelled with a kind it did not
@@ -4752,8 +4753,7 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       async (ctx, input: { contentType?: string; status?: string | string[] }) => {
         const where = pageListWhere(input);
         if (where === null) return 0;
-        const [row] = await cdb(ctx).aggregate({ from: "cms_pages", where, aggregations: { n: { fn: "count" } } });
-        return Number(row?.n ?? 0);
+        return cdb(ctx).count({ from: "cms_pages", where });
       },
       // Spread like `listPages`' parser and for the same reason: a host scope may read
       // `$input(...)` off the raw object.

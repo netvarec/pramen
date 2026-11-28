@@ -171,6 +171,10 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
 - **Status filter:** `listPages({ status })` takes one status or a list (`PAGE_STATUSES`:
   draft, review, rejected, published, archived), alone or with `contentType`. Declared as
   `listCmsCapabilities().pagesByStatus`.
+- **Counts:** `countPages({ contentType?, status? })` answers how many pages `listPages` would
+  list for the same filter, uncapped, as one count under the caller's read scope (so never
+  the trash, and never more than the caller could page through). Viewer-gated like the list.
+  Declared as `listCmsCapabilities().counts`.
 
 ## i18n / multi-locale
 
@@ -210,6 +214,10 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
   page that arrived, so they mean what they say on a library larger than one page. `sort` and
   `kind` are closed vocabularies (a caller never names a column) and an unrecognised value
   falls back to the default instead of erroring.
+- **Counting:** `countMedia({ kind? })` is how many files `listMedia({ kind })` would list,
+  uncapped, under the caller's read scope (never the trash), with the same kind rule. Unlike
+  `listMedia`, an unknown `kind` is a 400: a number labelled with a kind it did not apply would
+  be wrong on screen. Declared as `listCmsCapabilities().counts`.
 
   This is what `cms_media.filename`/`contentType`/`size` are for: `file` is a `fileRef` (JSON in
   a TEXT cell), which `orderBy` and `where` cannot see into, so the three fields the library
