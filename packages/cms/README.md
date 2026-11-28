@@ -161,6 +161,16 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
 - **Audit trail:** every transition writes a `cms_audit` row (`action`, from/to status,
   `actor` = `identity.userId`, note) synchronously in the same transaction. `listPageAudit({ pageId })`
   returns it. Revisions also record the publishing `actor`.
+- **Duplicate:** `duplicatePage({ pageId, title, slug })` copies a page in its own locale in
+  one call (editor-gated, one transaction on the DO; on D1 a failed write removes what the call
+  created). The copy is always a **draft** in a new translation group, with the source's
+  `fields`, SEO (not `canonicalUrl`) and terms. Placements keep region and position; a
+  **shared** block stays shared (the copy places the same block, overrides included), every
+  other block is copied into an independent one. The content type's default blocks are not
+  added. Declared as `listCmsCapabilities().pageDuplication`.
+- **Status filter:** `listPages({ status })` takes one status or a list (`PAGE_STATUSES`:
+  draft, review, rejected, published, archived), alone or with `contentType`. Declared as
+  `listCmsCapabilities().pagesByStatus`.
 
 ## i18n / multi-locale
 
