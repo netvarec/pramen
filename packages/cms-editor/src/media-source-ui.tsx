@@ -114,6 +114,12 @@ export function libraryImported({ close, reload }: { close: () => void; reload: 
 
 /** The dialog a Media-screen action opens, with the source's browser in `"library"` mode. */
 export function MediaSourceDialog({ source, call, onClose, onImported }: { source: MediaSource; call: EditorApi["call"]; onClose: () => void; onImported: (mediaId: string) => void }) {
+  // `frame: "own"` (docs/decisions/0001, X4): the source brings its own surface (a dialog or
+  // sheet of its design system), so the editor adds none. The source then owns closing too,
+  // Esc included, and reports it through `onCancel`.
+  if (source.frame === "own") {
+    return <MediaSourceBrowser source={source} call={call} mode="library" onDone={onImported} onCancel={onClose} />;
+  }
   return (
     <Dialog isOpen isDismissable size="lg" title={source.label} closeLabel={t("common.close")} onOpenChange={(open) => !open && onClose()}>
       <MediaSourceBrowser source={source} call={call} mode="library" onDone={onImported} onCancel={onClose} />

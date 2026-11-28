@@ -22,6 +22,7 @@ import {
   MediaPickerContent,
   mediaSourceActions,
   MediaSourceBrowser,
+  MediaSourceDialog,
   sourceTab,
 } from "../packages/cms-editor/src/media-source-ui";
 import { mediaSources } from "../packages/cms-editor/src/media-sources";
@@ -178,5 +179,24 @@ describe("the call a source is handed", () => {
     const detached = editorCall(client);
     expect(await detached<string>("importFromGs", { assetId: "a1" })).toBe("media-3");
     expect(calls).toEqual([["rpc", "importFromGs", { assetId: "a1" }]]);
+  });
+});
+
+// X4 (docs/decisions/0001): a source that brings its own surface gets no editor dialog around it
+// on the Media screen; the default keeps the editor's dialog.
+describe("MediaSource.frame", () => {
+  const Browser = () => null;
+  const props = { call: async () => null as never, onClose: () => {}, onImported: () => {} };
+
+  test("frame: own renders the source's browser alone", () => {
+    const el = MediaSourceDialog({ ...props, source: { id: "own", label: "Own", Browser, frame: "own" } }) as ReactElement;
+    expect(el.type).toBe(MediaSourceBrowser);
+  });
+
+  test("the default (and frame: editor) keeps the editor's dialog", () => {
+    for (const frame of [undefined, "editor"] as const) {
+      const el = MediaSourceDialog({ ...props, source: { id: "s", label: "S", Browser, ...(frame ? { frame } : {}) } }) as ReactElement;
+      expect(el.type).not.toBe(MediaSourceBrowser);
+    }
   });
 });
