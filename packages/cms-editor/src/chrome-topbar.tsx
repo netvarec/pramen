@@ -85,7 +85,7 @@ export function TopbarChrome({
             href={homeHref}
             onClick={routedClick(onHome)}
             aria-label={t("chrome.home", { brand: BRAND.spoken })}
-            className="flex shrink-0 items-baseline gap-1.5 rounded-md px-1 py-0.5 no-underline transition-colors hover:bg-surface-muted"
+            className="flex shrink-0 items-baseline gap-1.5 rounded-md px-1 py-0.5 no-underline outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="font-semibold text-fg">{BRAND.name}</span>
             {BRAND.suffix ? <span className="text-caption font-normal text-fg-subtle">{BRAND.suffix}</span> : null}
@@ -171,7 +171,7 @@ export function TopbarChrome({
                             key={entry.key}
                             href={routeHref(entry)}
                             {...(active === entry.key ? { "aria-current": "page" as const } : {})}
-                            className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-compact leading-4 no-underline transition-colors hover:bg-surface-muted ${
+                            className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-compact leading-4 no-underline outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-ring ${
                               active === entry.key ? "bg-surface-muted font-medium text-fg" : "text-fg-muted"
                             }`}
                             // Navigate FIRST, dismiss only if it went: `onGo` runs the
@@ -321,6 +321,9 @@ function SectionMenu({
           // tabs. Only the same-tab link is driven from here: it unloads THIS document, so
           // it has to consult the unsaved-changes guard, and an anchor inside a RAC menu
           // gives no click to cancel.
+          // Route entries here stay menu items, NOT links, unlike the flat tabs: an `href` on a
+          // RAC menu item navigates natively on a plain selection too, with no click to cancel,
+          // which would skip the unsaved-changes guard. Middle-click is the price.
           if (entry.kind === "route") onGo(entry);
           else if (sameTab(entry.link) && confirm()) location.assign(entry.link.href);
         }}

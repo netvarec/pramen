@@ -174,7 +174,7 @@ export function SidebarChrome({
               href={homeHref}
               onClick={routedClick(onHome)}
               aria-label={t("chrome.home", { brand: BRAND.spoken })}
-              className={`flex min-w-0 items-center gap-2 rounded-md py-1.5 text-left no-underline transition-colors hover:bg-surface-muted ${railNarrow ? "md:flex-none md:px-1.5" : "flex-1 px-2"}`}
+              className={`flex min-w-0 items-center gap-2 rounded-md py-1.5 text-left no-underline outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-ring ${railNarrow ? "md:flex-none md:px-1.5" : "flex-1 px-2"}`}
             >
               {/* The mark. One letter of the deployment's own name, which is the only glyph
                   available for a wordmark a host supplies at runtime. */}
@@ -394,7 +394,10 @@ function SectionHeader({ label, open, controls, onPress }: { label: string; open
   );
 }
 
-/** One route destination in the rail.
+/** One route destination in the rail: a real `<a href>` (middle-click and "open in new tab"
+ * work) whose PLAIN click goes through `onPress`, i.e. the router and the unsaved-changes
+ * guard. Drawn like `NavLink` below, the row a host link already was, with the focus ring
+ * the podoba `Button` it replaced had.
  *
  * `aria-current` alongside the tint: the rail is N mutually-exclusive destinations whose
  * only "you are here" cue is a background, which is invisible to a screen reader and
@@ -402,9 +405,6 @@ function SectionHeader({ label, open, controls, onPress }: { label: string; open
  * has ONE muted-surface token, so hover and active would otherwise be the same pixel, and
  * "where am I" would vanish under the cursor.
  */
-/** One route of the rail: a real `<a href>` (middle-click and "open in new tab" work) whose
- * PLAIN click goes through `onPress`, i.e. the router and the unsaved-changes guard. Drawn
- * like `NavLink` below, the row a host link already was. */
 function NavItem({ icon, label, href, narrow, active, onPress }: { icon: NavIcon; label: string; href: string; narrow: boolean; active: boolean; onPress: () => void }) {
   return (
     <a
@@ -413,7 +413,7 @@ function NavItem({ icon, label, href, narrow, active, onPress }: { icon: NavIcon
       // Narrowed, the label is gone from the screen but not from the accessible name: the
       // row is still "Media", not an unnamed link with a picture in it.
       {...(narrow ? { "aria-label": label } : {})}
-      className={`${ROW} ${narrow ? "md:justify-center md:px-0" : ""} text-compact no-underline transition-colors hover:bg-surface-muted ${active ? "bg-surface-muted font-medium text-fg" : "text-fg-muted hover:text-fg"}`}
+      className={`${ROW} ${narrow ? "md:justify-center md:px-0" : ""} text-compact no-underline outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-surface-muted font-medium text-fg" : "text-fg-muted hover:text-fg"}`}
       {...(active ? { "aria-current": "page" as const } : {})}
     >
       <NavIconSlot icon={icon} />
