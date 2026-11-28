@@ -216,6 +216,13 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
   queries by are projected onto indexed columns when a row is created. **Spread `cmsMigrations`
   into `app.migrations`** to backfill rows written before those columns existed. Without it
   they keep NULL, sort together under a name sort, and answer only the `other` filter.
+
+  `cms_media.fileKey` is the fourth projection: the storage key, under a UNIQUE index, so one
+  stored file has at most one row (two overlapping registrations on D1 could otherwise both
+  insert). `createMedia` writes it; a handler of your own that inserts `cms_media` rows (a media
+  source's import) should write it too, or its rows have no such guarantee. `cmsMigrations`
+  fills it for existing rows, leaving an existing duplicate NULL, and `purgeMedia` keeps an
+  object that another row still holds.
 - **Tagging:** files carry taxonomy terms from the same `cms_taxonomies`/`cms_terms` tables pages
   use, through a `cms_media_terms` junction: one vocabulary, edited in one place, applied to
   whichever of the two it declares. A vocabulary carries **`appliesTo`**: `["page"]`,

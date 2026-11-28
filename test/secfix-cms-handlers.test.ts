@@ -118,6 +118,23 @@ describe("createMedia registers only a media upload, once", () => {
   });
 });
 
+describe("purgeMedia keeps an object another row still holds", () => {
+  test("a legacy duplicate is purged without the bytes; the last holder takes them", async () => {
+    const { mk, call, files, adapter, driver } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    const kept = await call("createMedia", mk(EDITOR), { ref });
+    // A duplicate from before the unique index: same key in `file`, no `fileKey`, in the trash.
+    const dupId = "00000000-0000-4000-8000-0000000000d1";
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "deletedAt") VALUES (?, ?, ?)`, [dupId, JSON.stringify(ref), new Date().toISOString()]);
+    await call("purgeMedia", mk(REVIEWER), { id: dupId });
+    expect(await adapter.head(ref.key)).not.toBeNull();
+    // The remaining holder, trashed and purged, does delete the object.
+    await call("deleteMedia", mk(EDITOR), { id: kept.id });
+    await call("purgeMedia", mk(REVIEWER), { id: kept.id });
+    expect(await adapter.head(ref.key)).toBeNull();
+  });
+});
+
 describe("the fileKey backfill", () => {
   const backfill = cmsMigrations.find((m) => m.id === "cms:2026-11-28-media-file-key")!;
 

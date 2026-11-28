@@ -2243,10 +2243,15 @@ const cdb = (ctx: HandlerContext): CmsDb => ctx.db as unknown as CmsDb;
 
 const notFound = (what: string) => new PramenError(`${what} not found`, 404, "not_found");
 
-/** Whether a storage error is a unique-index violation. SQLite's own wording, which both the
- * DO's SQLite and D1 pass through (D1 behind a `D1_ERROR:` prefix). */
-// DO SQLite, D1 ("D1_ERROR: UNIQUE constraint failed: ...") and bun:sqlite all word it this way.
-const isUniqueViolation = (e: unknown): boolean => /UNIQUE constraint failed/i.test(e instanceof Error ? e.message : String(e));
+/** Whether a storage error is a violation of `cms_media.fileKey`'s unique index, and only that
+ * one, so no other conflict is answered as "already in the library". SQLite's wording (the
+ * DO's, D1's behind a `D1_ERROR:` prefix, bun:sqlite's: "UNIQUE constraint failed:
+ * cms_media.fileKey") and Postgres's ("duplicate key value violates unique constraint", with
+ * the index named after the column), for the `postgresDialect` port. */
+const isFileKeyConflict = (e: unknown): boolean => {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /filekey/i.test(msg) && /UNIQUE constraint failed|duplicate key value violates unique constraint/i.test(msg);
+};
 const asObj = (v: unknown): FieldValues => (v && typeof v === "object" ? (v as FieldValues) : {});
 /**
  * An ISO-8601 UTC instant: the ONE format every timestamp this package writes by hand is
@@ -4388,7 +4393,7 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
         // A registration of the same key that overlapped this one got its row in first (the
         // check above is not atomic with this insert on D1): the unique `fileKey` refused the
         // second row, so this is the same duplicate the check reports, not a 500.
-        if (isUniqueViolation(e)) throw new BadRequest("this file is already in the media library");
+        if (isFileKeyConflict(e)) throw new BadRequest("this file is already in the media library");
         throw e;
       }
     }, {
@@ -4612,7 +4617,15 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // the row before a failed object delete would report a takedown that never happened
       // and leave nothing to retry it from. Deleting a missing key is a no-op, so a retry
       // after a partial failure (D1 has no rollback) is safe.
-      if (key) await ctx.files.delete(key);
+      //
+      // Unless ANOTHER row holds the same key: a duplicate registered before `fileKey`'s unique
+      // index existed (the backfill leaves it NULL) or written by something other than
+      // `createMedia`. Then the object is that row's too, and only this row goes. Raw `exec`
+      // so a row in the trash counts as well: it can still be restored.
+      const shared = key
+        ? await db.exec(`SELECT 1 AS x FROM cms_media WHERE id <> ? AND ("fileKey" = ? OR json_extract(file, '$.key') = ?) LIMIT 1`, input.id, key, key)
+        : [];
+      if (key && shared.length === 0) await ctx.files.delete(key);
       await db.exec("DELETE FROM cms_media WHERE id = ?", input.id);
       markChanged(db, "cms_media");
       return { ok: true as const };
@@ -7253,25 +7266,37 @@ export const cmsMigrations: readonly DataMigration[] = [
     // A store may ALREADY hold two rows for one key (the race the index now prevents): only the
     // OLDEST row of each key gets it, the others keep NULL, which the unique index allows, so
     // this can never fail on them (a failing data migration would stop the boot). Those
-    // leftovers are what they were before; purging one still deletes the shared object.
+    // leftovers are counted in a warning, and `purgeMedia` keeps an object another row holds.
+    //
+    // Rows written by an OLDER isolate during the deploy (after this ran, before it was
+    // replaced) keep NULL for good; `createMedia`'s `json_extract` check still guards them.
     id: "cms:2026-11-28-media-file-key",
     async up({ db, driver }: MigrationContext<typeof cmsSchema>) {
       const d = driver.dialect;
       const t = d.id("cms_media");
-      const key = (alias: string) => `json_extract(${alias}.${d.id("file")}, '$.key')`;
+      const id = d.id("id");
+      const fileKey = d.id("fileKey");
+      const key = `json_extract(${d.id("file")}, '$.key')`;
       try {
+        // ONE pass: a window over the key picks the oldest row of each, where a correlated
+        // "oldest row with my key" subquery was O(N²) over an expression no index covers.
         await driver.exec(
-          `UPDATE ${t} SET ${d.id("fileKey")} = ${key(t)} ` +
-            `WHERE ${d.id("fileKey")} IS NULL AND ${key(t)} IS NOT NULL ` +
-            `AND ${d.id("id")} = (SELECT m2.${d.id("id")} FROM ${t} m2 WHERE ${key("m2")} = ${key(t)} ORDER BY m2.${d.id("createdAt")}, m2.${d.id("id")} LIMIT 1) ` +
-            `AND NOT EXISTS (SELECT 1 FROM ${t} m3 WHERE m3.${d.id("fileKey")} = ${key(t)})`,
+          `UPDATE ${t} SET ${fileKey} = ${key} WHERE ${fileKey} IS NULL AND ${id} IN (` +
+            `SELECT ${id} FROM (SELECT ${id}, ${key} AS k, ROW_NUMBER() OVER (PARTITION BY ${key} ORDER BY ${d.id("createdAt")}, ${id}) AS rn FROM ${t} WHERE ${key} IS NOT NULL) ` +
+            `WHERE rn = 1 AND k NOT IN (SELECT ${fileKey} FROM ${t} WHERE ${fileKey} IS NOT NULL))`,
           [],
         );
+        const [left] = await driver.exec(`SELECT COUNT(*) AS n FROM ${t} WHERE ${fileKey} IS NULL AND ${key} IS NOT NULL`, []);
+        const n = Number(left?.n ?? 0);
+        if (n > 0) console.warn(`pramen/cms: ${n} media row(s) share a storage key with an older row and were left without fileKey. purgeMedia keeps an object another row still holds.`);
         return;
-      } catch {
-        // No JSON1 (see the migration above): walk the rows through the ORM instead.
+      } catch (e) {
+        // Only a store without JSON1 (see the migration above) falls back. Anything else (a
+        // timeout, a limit) is a real failure: walking the rows one UPDATE at a time after it
+        // would only spend the request's query budget and fail anyway.
+        if (!/no such function/i.test(e instanceof Error ? e.message : String(e))) throw e;
       }
-      const rows = await db.find({ from: "cms_media", where: { fileKey: { isNull: true } }, orderBy: { column: "createdAt" } });
+      const rows = await db.find({ from: "cms_media", where: { fileKey: { isNull: true } }, orderBy: [{ column: "createdAt" }, { column: "id" }] });
       const taken = new Set((await db.find({ from: "cms_media", where: { fileKey: { isNull: false } }, select: ["fileKey"] })).map((r) => String(r.fileKey)));
       for (const row of rows) {
         const file = row.file;
