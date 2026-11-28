@@ -4,7 +4,7 @@
 //   PRAMEN_ADMIN_THEME=gs bun run --cwd example/site dev
 //
 // What a host project's build script looks like: its own podoba and React (`designSystem`, this
-// site, which installs podoba 0.0.42 for the theme), its own Tailwind entry (`editor.css` here,
+// site, which installs its own podoba for the theme; the editor needs 0.0.70 or newer), its own Tailwind entry (`editor.css` here,
 // which imports the theme's CSS), and the theme's slots with two of them replaced by project
 // modules that extend the theme rather than fork it (`nav.ts`, `home.tsx`). The output goes to
 // `public/admin-gs/`, which `astro.config.mjs` serves as `editorAssets` under the env switch.

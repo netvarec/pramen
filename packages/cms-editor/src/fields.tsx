@@ -1,7 +1,7 @@
 // Schema-driven field forms: one input per FieldDefinition type, recursively composed for
 // group/repeater. Media fields open a picker (upload + choose from the library).
 
-import { Button, Dialog, Input, Text, Textarea } from "@podoba/react";
+import { Button, Checkbox, Dialog, Input, IsoDatePicker, Text, Textarea } from "@podoba/react";
 import { BlockEditor } from "@podoba/react/editor";
 import { generateHTML, generateJSON } from "@tiptap/core";
 import Highlight from "@tiptap/extension-highlight";
@@ -217,6 +217,7 @@ export function FieldForm({ schema, value, onChange, api }: { schema: FieldDefin
  * `CONTROL` skin instead, the same way `number`/`date` already do.
  */
 function FieldInput({ def, value, onChange, api, hideLabelAs, siblings }: { def: FieldDefinition; value: FieldValue; onChange: (v: FieldValue) => void; api: Api; hideLabelAs?: string; siblings?: FieldValues }) {
+  const { t } = useI18n();
   const label: ReactNode = hideLabelAs !== undefined ? undefined : (
     <>
       {def.label ?? def.name} {def.required ? <span className="text-danger">*</span> : null}
@@ -270,10 +271,24 @@ function FieldInput({ def, value, onChange, api, hideLabelAs, siblings }: { def:
       );
     case "date":
     case "datetime":
-      return (
-        <FieldShell label={label} description={hint} descriptionId={hintId}>
-          <input className={CONTROL} type={def.type === "date" ? "date" : "datetime-local"} aria-label={hideLabelAs} aria-describedby={describedBy} value={(value as string) ?? ""} onChange={(e) => onChange(e.target.value || null)} />
-        </FieldShell>
+      // podoba's calendar picker over the SAME stored strings the native inputs wrote: a date
+      // `YYYY-MM-DD`, a date-time `YYYY-MM-DDTHH:MM` in local time. Nothing stored changes.
+      // The hidden-label case (a compact row) keeps the native input: the picker needs a
+      // visible label to name its segments and its calendar button.
+      return hideLabelAs !== undefined ? (
+        <input className={CONTROL} type={def.type === "date" ? "date" : "datetime-local"} aria-label={hideLabelAs} aria-describedby={describedBy} value={(value as string) ?? ""} onChange={(e) => onChange(e.target.value || null)} />
+      ) : (
+        <IsoDatePicker
+          label={label}
+          description={hint}
+          calendarLabel={t("field.date.openCalendar")}
+          granularity={def.type === "date" ? "day" : "minute"}
+          // The server also accepts a space for the `T` (`2026-03-01 09:30`), which the native
+          // input showed; the picker reads only `T`, so that one shape is normalized for
+          // display. Nothing is written until the field is edited.
+          value={typeof value === "string" ? value.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, "$1T$2") : null}
+          onChange={onChange}
+        />
       );
     case "slug":
       return (
@@ -301,10 +316,9 @@ function FieldInput({ def, value, onChange, api, hideLabelAs, siblings }: { def:
     case "boolean":
       return (
         <div className="flex w-full flex-col gap-1">
-          <label className="flex items-center gap-2">
-            <input type="checkbox" aria-describedby={describedBy} checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
-            <span className="text-sm text-fg">{def.label ?? def.name}</span>
-          </label>
+          <Checkbox aria-describedby={describedBy} isSelected={Boolean(value)} onChange={(selected) => onChange(selected)}>
+            {def.label ?? def.name}
+          </Checkbox>
           {/* Outside the <label>, like everywhere else: inside, it would be read out as
               part of the checkbox's name. */}
           {hint ? <FieldHint id={hintId}>{hint}</FieldHint> : null}

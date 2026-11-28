@@ -436,6 +436,10 @@ path: a second copy of the app context is a second React context, which throws o
 the editor links the podoba this package pins and your slot modules link yours, and two copies
 of a React Aria based design system in one tree do not share their providers.
 
+**Your podoba must be at least the editor's floor (`@podoba/react` 0.0.70 or newer).** With
+`designSystem` set, the editor's own podoba imports resolve to YOUR copy, so an older one fails
+the bundle with a missing export (e.g. `IsoDatePicker`) inside the editor's source.
+
 #### A theme speaks the editor's language: `@pramen/cms-editor/i18n`
 
 A slot is bundled into the editor, so it can read the language the deployment configured and
