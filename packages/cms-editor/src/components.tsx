@@ -33,7 +33,8 @@ import type { HomeLanding, MediaSource, MediaTile } from "./slots";
 import { useApp, type Me } from "./app-context";
 import { isRichTextDoc, richTextToPlainText } from "./rich-text";
 import { flattenTerms } from "./furniture";
-import type { AccountCapabilities, AssembledPage, AuditEntry, BlockType, CmsCapabilities, CollectionMeta, ContentType, FieldDefinition, FieldValue, FieldValues, Media, MediaKind, MediaSort, Page, RegionDefinition, RenderedBlock, RpcInput, Taxonomy, Term } from "./types";
+import { searchWithSection, sectionFromTabKey, sectionTabKey } from "./type-sections";
+import type { AccountCapabilities, AdminPageMeta, AssembledPage, AuditEntry, BlockType, CmsCapabilities, CollectionMeta, ContentType, FieldDefinition, FieldValue, FieldValues, Media, MediaKind, MediaSort, Page, RegionDefinition, RenderedBlock, RpcInput, Taxonomy, Term } from "./types";
 import { MEDIA_KIND_KEYS, MEDIA_KINDS, MEDIA_SORT_KEYS, MEDIA_SORTS } from "./types";
 
 export type InspectorTab = "settings" | "seo" | "i18n" | "terms" | "audit";
@@ -204,6 +205,11 @@ export function homeLanding(input: { hidePages: boolean; collections: Collection
  * five call sites below already use. */
 const Hero = PageHeader;
 
+/** The same header for a route module: `slots.pageHeader` is bound to imports from `src`, so a
+ * route importing `../page-header` itself would get the editor's default whatever the theme
+ * set. A route takes it from here instead. */
+export const ListHeader = Hero;
+
 // `Cta` used to live here: a 360px-wide mint pill carrying a sentence ("Let's upload
 // something") wrapped around the actual button. It is gone, and the header's action is now
 // just the button.
@@ -361,6 +367,47 @@ export function statusFilter(tab: PageStatusTab): string[] | undefined {
   return statuses ? [...statuses] : undefined;
 }
 
+/**
+ * The tab row under a page list: the status tabs (on a server with `pagesByStatus`), then the
+ * custom screens shown as sections of this content type (docs/decisions/0001, X5, see
+ * `type-sections.ts`). Used by the list and by a section's own view, so the row is the same
+ * whichever tab is open. Nothing at all when there is neither.
+ *
+ * A status change REPLACES the history entry, as it always did (a filter is not a place);
+ * moving between the list and a section PUSHES one, because that is a different screen and
+ * Back should return to it.
+ */
+export function TypeTabs({ active, sections }: { active: string; sections: AdminPageMeta[] }) {
+  const { cms: { pagesByStatus } } = useApp();
+  const { t } = useI18n();
+  const router = useRouter();
+  const { pathname } = useRoute();
+  if (!pagesByStatus && sections.length === 0) return null;
+  const statusTabs = pagesByStatus ? PAGE_STATUS_TABS : PAGE_STATUS_TABS.filter((x) => x.key === "all");
+  const onSection = sectionFromTabKey(active) !== null;
+  const onChange = (key: string) => {
+    const section = sectionFromTabKey(key);
+    if (section !== null) {
+      const search = typeof window === "undefined" ? "" : window.location.search;
+      router.navigate(`${pathname}${searchWithSection(search, section)}`, { replace: onSection });
+      return;
+    }
+    const tab = pageStatusTab(key);
+    router.navigate(tab === "all" ? pathname : `${pathname}?status=${tab}`, { replace: !onSection });
+  };
+  return (
+    <SectionTabs
+      className="mb-6"
+      active={active}
+      onChange={onChange}
+      tabs={[
+        ...statusTabs.map((x) => ({ key: x.key, label: t(`pages.tab.${x.key}`) })),
+        ...sections.map((s) => ({ key: sectionTabKey(s.slug), label: s.label })),
+      ]}
+    />
+  );
+}
+
 /** What a page row's menu offers. Open and Settings for everyone who sees the list (the
  * editor's inspector shows the same panels to them). Duplicate and Archive need an author
  * (`canEdit`) and, for Duplicate, a server that has `duplicatePage` (`cms.pageDuplication`);
@@ -384,7 +431,7 @@ export function pageRowActionIds(page: Pick<Page, "status">, canEdit: boolean, p
  * the two things that go wrong when a route owns them both go wrong invisibly: rows left
  * standing from the previous type while the heading has already flipped to the new one, and
  * a count that is really the server's cap. */
-export function PageList({ api, type, onOpen, onError }: { api: Api; type?: ContentType; onOpen: (p: Page) => void; onError: (s: string) => void }) {
+export function PageList({ api, type, sections = [], onOpen, onError }: { api: Api; type?: ContentType; sections?: AdminPageMeta[]; onOpen: (p: Page) => void; onError: (s: string) => void }) {
   // From the SERVER (listCmsCapabilities), not a local flag. See `CmsCapabilities`.
   const { cms: { multilingual, pagesByStatus, pageDuplication, canEdit }, cmsReady, contentTypes } = useApp();
   const { t } = useI18n();
@@ -485,14 +532,8 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
         <Button className="shrink-0" onPress={() => setCreating(true)}>{pageNewButton(wording)}</Button>
       </Hero>
       <div className={WRAP}>
-        {pagesByStatus ? (
-          <SectionTabs
-            className="mb-6"
-            active={tab}
-            onChange={(key) => setTab(pageStatusTab(key))}
-            tabs={PAGE_STATUS_TABS.map((x) => ({ key: x.key, label: t(`pages.tab.${x.key}`) }))}
-          />
-        ) : null}
+        <TypeTabs active={tab} sections={sections} />
+
         <div className="flex flex-col gap-2">
           {pages.length > 0 ? (
             <Table

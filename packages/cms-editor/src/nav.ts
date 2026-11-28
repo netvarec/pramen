@@ -18,6 +18,7 @@ import type { AccountMenuItem, EditorPage, NavContext, NavHooks, NavTransform } 
 import { EDITOR_PAGES } from "./slots";
 import { t, type TextKey } from "./i18n";
 import { NAV_ORDER, type AdminPageMeta, type CmsCapabilities, type CollectionMeta, type ContentType } from "./types";
+import { shownAsSection } from "./type-sections";
 
 /** A buzola page id, so a nav entry naming a route that does not exist is a compile error
  * rather than a tab that navigates nowhere.
@@ -153,7 +154,11 @@ export function buildNav(input: NavInput): NavEntry[] {
   // whole difference from `extraNav`, which renders after Settings and opens a new tab, so
   // the odd 10% of a client site was a separate deployment that looked nothing like the
   // admin it hung off.
+  // A screen shown as a SECTION under a content type's list (`section`, X5) is reached through
+  // that list's tabs, and leaves the nav only while the list is rendered: otherwise it would be
+  // reachable from nowhere. See `type-sections.ts`.
   for (const p of adminPages) {
+    if (shownAsSection(p, { contentTypes, splitByType, hidePages })) continue;
     entries.push({ kind: "route", key: `app:${p.slug}`, order: p.navOrder ?? NAV_ORDER.adminPages, icon: iconFor(p.icon, "app"), label: p.label, page: "admin-page", params: { slug: p.slug } });
   }
 

@@ -599,6 +599,9 @@ export interface AdminPageMeta {
    * the default lives in one place and an unrecognised kind from a NEWER server degrades to
    * a Block Kit page (which renders a legible server error) instead of a blank screen. */
   kind?: string;
+  /** Where it also appears as a section (a tab under a content type's page list), as the
+   * server declared it (docs/decisions/0001, X5). See `type-sections.ts`. */
+  section?: { contentType: string };
 }
 
 /** The kind an entry actually is, defaulted and validated. */

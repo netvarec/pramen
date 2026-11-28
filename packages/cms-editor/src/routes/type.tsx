@@ -4,18 +4,25 @@
 // nothing to tell a landing page from a news item. This route is that list scoped to one
 // type, and `_layout` gives each type a tab pointing at it.
 
-import { createPage, useNavigate } from "@buzola/router";
+import { createPage, useNavigate, useSearchParams } from "@buzola/router";
 import { Button } from "@podoba/react";
 import { useApp } from "../app-context";
-import { Notice, PageList, pagesHidden } from "../components";
+import { AdminPageView } from "../blockkit";
+import { WRAP } from "../chrome";
+import { ListHeader, Notice, PageList, pagesHidden, TypeTabs } from "../components";
 import { useI18n } from "../i18n";
+import { SECTION_PARAM, sectionsOf, sectionTabKey } from "../type-sections";
+import { adminPageKind } from "../types";
+import { PanelRoute } from "./admin-page";
 
 export default createPage()
   .params({ slug: "string" })
   .route("/types/:slug")
   .render(function ContentTypeRoute({ params }) {
-    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError } = useApp();
+    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages } = useApp();
     const navigate = useNavigate();
+    const search = useSearchParams<Record<string, string | string[]>>();
+    const sectionParam = typeof search[SECTION_PARAM] === "string" ? search[SECTION_PARAM] : null;
     const { t } = useI18n();
     const type = (contentTypes ?? []).find((c) => c.slug === params.slug);
     const back = <Button variant="ghost" size="sm" onPress={() => navigate("home")}>{t("pages.back")}</Button>;
@@ -36,6 +43,29 @@ export default createPage()
     // the heading unlabelled, and both round trips are wasted.
     if (!type) return <Notice action={back}>{t("pages.unknownType", { slug: params.slug })}</Notice>;
 
+    // The custom screens shown as sections of this type (X5, see `type-sections.ts`), and the
+    // one `?section=` opens. A slug that names none of them (stale, or not this caller's) falls
+    // back to the list rather than to an error: the list is what the address is about.
+    const sections = sectionsOf(adminPages, type.slug);
+    const open = sections.find((s) => s.slug === sectionParam);
+    if (open) {
+      return (
+        <>
+          <ListHeader lead={type.name} em={open.label} />
+          <div className={WRAP}>
+            <TypeTabs active={sectionTabKey(open.slug)} sections={sections} />
+          </div>
+          {/* Keyed on the slug, as on `/apps/:slug`: the blocks, the form values and a panel's
+              state belong to one screen. */}
+          {adminPageKind(open) === "panel" ? (
+            <PanelRoute key={open.slug} slug={open.slug} />
+          ) : (
+            <AdminPageView api={api} key={open.slug} slug={open.slug} label={open.label} titled={false} onError={setError} />
+          )}
+        </>
+      );
+    }
+
     return (
       <PageList
         api={api}
@@ -44,6 +74,7 @@ export default createPage()
         // the paging offset and any open create-modal, all of which belong to one type.
         key={type.slug}
         type={type}
+        sections={sections}
         onOpen={(p) => navigate("page", { params: { pageId: p.id } })}
         onError={setError}
       />

@@ -13,11 +13,12 @@
 // route, a second nav band and a slug that could mean two things.
 
 import { createPage, useNavigate, useRouter } from "@buzola/router";
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useApp } from "../app-context";
 import { useI18n } from "../i18n";
 import { AdminPageView } from "../blockkit";
-import { Notice } from "../components";
+import { Notice, pagesHidden, splitsByType } from "../components";
+import { searchWithSection, shownAsSection } from "../type-sections";
 import { PanelBoundary } from "../panel-boundary";
 import { getPanel, panelRefusal, panelsSettled, panelsVersion, subscribePanels, type PanelProps } from "../panels";
 import { useTheme } from "../theme";
@@ -28,10 +29,24 @@ export default createPage()
   .params({ slug: "string" })
   .route("/apps/:slug")
   .render(function AdminPageRoute({ params }) {
-    const { api, adminPages, adminPagesReady, setError } = useApp();
+    const { api, adminPages, adminPagesReady, contentTypes, cms, setError } = useApp();
     const navigate = useNavigate();
+    const router = useRouter();
     const { t } = useI18n();
     const def = adminPages.find((p) => p.slug === params.slug);
+    // A screen shown as a SECTION of a content type's list (X5) has one canonical address,
+    // `/types/:type?section=<slug>`, so a bookmark, an `extraNav` link and the lit nav entry
+    // agree. The rest of the query (an intent, say) rides along. `replace`, so Back does not
+    // land on an address that redirects again.
+    const hidePages = pagesHidden();
+    const asSection = def !== undefined && shownAsSection(def, { contentTypes, splitByType: splitsByType(contentTypes, cms, hidePages), hidePages });
+    const parent = def?.section?.contentType;
+    useEffect(() => {
+      if (!asSection || !parent || !def) return;
+      const search = typeof window === "undefined" ? "" : window.location.search;
+      router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}`, { replace: true });
+    }, [asSection, parent, def?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (asSection) return <Notice>{t("common.loading")}</Notice>;
 
     // `listAdminPages` is role-FILTERED server-side, so an absent slug means either "still
     // loading" or "not yours / not registered", and the two are told apart by whether the
@@ -59,7 +74,7 @@ export default createPage()
  * work: the route can mount before the bundle has finished loading, and re-renders when it
  * has, instead of deciding once and being wrong forever.
  */
-function PanelRoute({ slug }: { slug: string }) {
+export function PanelRoute({ slug }: { slug: string }) {
   const { api, setError } = useApp();
   const theme = useTheme();
   const { t } = useI18n();

@@ -38,7 +38,9 @@ interface Fired {
   values?: BlockValues;
 }
 
-export function AdminPageView({ api, slug, label, onError }: { api: Api; slug: string; label: string; onError: (s: string) => void }) {
+/** `titled: false` when the screen is a SECTION under a content type's list (X5): the list's
+ * header and tabs already name it, and a second `<h1>` would repeat the label. */
+export function AdminPageView({ api, slug, label, titled = true, onError }: { api: Api; slug: string; label: string; titled?: boolean; onError: (s: string) => void }) {
   const { t } = useI18n();
   const [res, setRes] = useState<AdminPageResponse | null>(null);
   /**
@@ -96,8 +98,10 @@ export function AdminPageView({ api, slug, label, onError }: { api: Api; slug: s
 
   return (
     <div className={WRAP}>
-      <div className="mb-6 mt-6 flex items-center gap-3">
-        <h1 className="m-0 text-[32px] font-normal leading-[1.1] tracking-[-0.01em] text-fg">{label}</h1>
+      {/* Without its title (a section, under the list's header and tabs) the row keeps only
+          the busy note, at its own height so the screen does not jump when it appears. */}
+      <div className={titled ? "mb-6 mt-6 flex items-center gap-3" : "mb-2 flex min-h-5 items-center gap-3"}>
+        {titled ? <h1 className="m-0 text-[32px] font-normal leading-[1.1] tracking-[-0.01em] text-fg">{label}</h1> : null}
         {busy ? <span className="text-caption text-fg-subtle">{t("blockkit.working")}</span> : null}
       </div>
       {toast ? (
