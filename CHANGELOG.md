@@ -28,6 +28,10 @@ there are no backward-compatibility guarantees yet.
   that content type's page list. Validated at boot (exactly one known parent key, a slug of the
   shape a content type's slug has, checked as written) and returned by `listAdminPages`. Server half only: the editor renders it in a
   follow-up, and until then nothing changes on screen.
+- **`slots.typeOverview` (`@pramen/cms-editor`; docs/decisions/0001, X5).** A first tab under
+  a content type's page list, before the status tabs and the sections. Export `TypeOverview`
+  (default `null`: nothing changes). When present it is the default view of `/types/:slug`,
+  and "All" moves to `?status=all`.
 - **Sections under a content type's list (`@pramen/cms-editor`; docs/decisions/0001, X5).** A
   screen declaring `section: { contentType }` is a tab after the status tabs at
   `/types/:slug?section=<slug>`, under the list's own header. `/apps/:slug` redirects there, and

@@ -380,23 +380,31 @@ export function statusFilter(tab: PageStatusTab): string[] | undefined {
  * moving between the list and a section PUSHES one, because that is a different screen and
  * Back should return to it.
  */
-export function TypeTabs({ active, sections }: { active: string; sections: AdminPageMeta[] }) {
+export function TypeTabs({ active, sections, overview = false }: { active: string; sections: AdminPageMeta[]; overview?: boolean }) {
   const { cms: { pagesByStatus } } = useApp();
   const { t } = useI18n();
   const router = useRouter();
   const { pathname } = useRoute();
-  if (!pagesByStatus && sections.length === 0) return null;
+  if (!overview && !pagesByStatus && sections.length === 0) return null;
   const statusTabs = pagesByStatus ? PAGE_STATUS_TABS : PAGE_STATUS_TABS.filter((x) => x.key === "all");
-  const onSection = sectionFromTabKey(active) !== null;
+  // The overview (`slots.typeOverview`) and the sections are other SCREENS; the status tabs
+  // are filters of one. Moving between screens pushes a history entry, a filter change
+  // replaces it.
+  const onScreen = sectionFromTabKey(active) !== null || active === "overview";
   const onChange = (key: string) => {
     const section = sectionFromTabKey(key);
     if (section !== null) {
       const search = typeof window === "undefined" ? "" : window.location.search;
-      router.navigate(`${pathname}${searchWithSection(search, section)}`, { replace: onSection });
+      router.navigate(`${pathname}${searchWithSection(search, section)}`, { replace: sectionFromTabKey(active) !== null });
+      return;
+    }
+    if (key === "overview") {
+      router.navigate(pathname, { replace: false });
       return;
     }
     const tab = pageStatusTab(key);
-    router.navigate(tab === "all" ? pathname : `${pathname}?status=${tab}`, { replace: !onSection });
+    // With an overview, the bare address IS the overview, so "All" names itself.
+    router.navigate(tab === "all" && !overview ? pathname : `${pathname}?status=${tab}`, { replace: !onScreen });
   };
   return (
     <SectionTabs
@@ -404,6 +412,7 @@ export function TypeTabs({ active, sections }: { active: string; sections: Admin
       active={active}
       onChange={onChange}
       tabs={[
+        ...(overview ? [{ key: "overview", label: t("pages.tab.overview") }] : []),
         ...statusTabs.map((x) => ({ key: x.key, label: t(`pages.tab.${x.key}`) })),
         ...sections.map((s) => ({ key: sectionTabKey(s.slug), label: s.label })),
       ]}
@@ -434,7 +443,7 @@ export function pageRowActionIds(page: Pick<Page, "status">, canEdit: boolean, p
  * the two things that go wrong when a route owns them both go wrong invisibly: rows left
  * standing from the previous type while the heading has already flipped to the new one, and
  * a count that is really the server's cap. */
-export function PageList({ api, type, sections = [], onOpen, onError }: { api: Api; type?: ContentType; sections?: AdminPageMeta[]; onOpen: (p: Page) => void; onError: (s: string) => void }) {
+export function PageList({ api, type, sections = [], overview = false, onOpen, onError }: { api: Api; type?: ContentType; sections?: AdminPageMeta[]; overview?: boolean; onOpen: (p: Page) => void; onError: (s: string) => void }) {
   // From the SERVER (listCmsCapabilities), not a local flag. See `CmsCapabilities`.
   const { cms: { multilingual, pagesByStatus, pageDuplication, canEdit }, cmsReady, contentTypes } = useApp();
   const { t } = useI18n();
@@ -447,7 +456,7 @@ export function PageList({ api, type, sections = [], onOpen, onError }: { api: A
   // mid-life breaks React's hook order.
   const search = useSearchParams<Record<string, string | string[]>>();
   const tab = pagesByStatus ? pageStatusTab(search.status) : "all";
-  const setTab = (next: PageStatusTab) => router.navigate(next === "all" ? pathname : `${pathname}?status=${next}`, { replace: true });
+  const setTab = (next: PageStatusTab) => router.navigate(next === "all" && !overview ? pathname : `${pathname}?status=${next}`, { replace: true });
   const [duplicating, setDuplicating] = useState<Page | null>(null);
   const [archiving, setArchiving] = useState<Page | null>(null);
   const [settingsFor, setSettingsFor] = useState<Page | null>(null);
@@ -535,7 +544,7 @@ export function PageList({ api, type, sections = [], onOpen, onError }: { api: A
         <Button className="shrink-0" onPress={() => setCreating(true)}>{pageNewButton(wording)}</Button>
       </Hero>
       <div className={WRAP}>
-        <TypeTabs active={tab} sections={sections} />
+        <TypeTabs active={tab} sections={sections} overview={overview} />
 
         <div className="flex flex-col gap-2">
           {pages.length > 0 ? (

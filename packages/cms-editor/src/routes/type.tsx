@@ -5,6 +5,7 @@
 // type, and `_layout` gives each type a tab pointing at it.
 
 import { createPage, useNavigate, useRoute, useRouter, useSearchParams } from "@buzola/router";
+import { TypeOverview } from "../type-overview";
 import { Button } from "@podoba/react";
 import { useEffect } from "react";
 import { useApp } from "../app-context";
@@ -68,7 +69,7 @@ export default createPage()
         <>
           <ListHeader lead={type.name} em={open.label} />
           <div className={WRAP}>
-            <TypeTabs active={sectionTabKey(open.slug)} sections={sections} />
+            <TypeTabs active={sectionTabKey(open.slug)} sections={sections} overview={TypeOverview !== null} />
           </div>
           {/* Keyed on the slug, as on `/apps/:slug`: the blocks, the form values, a panel's
               state and a delivered `?intent=` belong to one screen. */}
@@ -79,6 +80,26 @@ export default createPage()
     // Until the stale section's intent is gone from the URL (see `staleSectionIntent`).
     if (staleSectionIntent) return <Notice>{t("common.loading")}</Notice>;
 
+    // The overview (`slots.typeOverview`, X5) is the default view when the deployment has one:
+    // the bare address, with no status and no section. "All" is then `?status=all`.
+    if (TypeOverview !== null && search.status === undefined) {
+      return (
+        <>
+          <ListHeader lead={type.name} em={t("pages.tab.overview")} />
+          <div className={WRAP}>
+            <TypeTabs active="overview" sections={sections} overview />
+            <TypeOverview
+              key={type.slug}
+              contentType={type}
+              onStatus={(status) => router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: type.slug }))}?status=${status ?? "all"}`)}
+              href={(page, params) => router.buildPagePath(page as never, params as never)}
+              navigate={(page, params) => navigate(page as never, (params ? { params } : undefined) as never)}
+            />
+          </div>
+        </>
+      );
+    }
+
     return (
       <PageList
         api={api}
@@ -88,6 +109,7 @@ export default createPage()
         key={type.slug}
         type={type}
         sections={sections}
+        overview={TypeOverview !== null}
         onOpen={(p) => navigate("page", { params: { pageId: p.id } })}
         onError={setError}
       />

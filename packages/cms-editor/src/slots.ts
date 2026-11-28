@@ -368,6 +368,25 @@ export interface MediaOverviewSlot {
   Component: ComponentType<MediaOverviewProps>;
 }
 
+// --- typeOverview --------------------------------------------------------------------------
+
+/**
+ * `slots.typeOverview`: the first tab under a content type's page list, before the status
+ * tabs and the sections (docs/decisions/0001, X5). Export `TypeOverview`, a component or
+ * `null` (the default: no overview, the list opens as before). When present it is the
+ * default view of `/types/:slug`, and "All" moves to `?status=all`.
+ */
+export interface TypeOverviewProps {
+  contentType: ContentType;
+  /** Go to the list filtered by a status tab (`"published"`, `"drafts"`, `"archived"`), or
+   * the whole list for `null`. */
+  onStatus(status: string | null): void;
+  /** An href for a screen of the editor, mount prefix included. */
+  href: (page: EditorPage, params?: Record<string, string>) => string;
+  /** Navigate in-app. */
+  navigate: (page: EditorPage, params?: Record<string, string>) => void;
+}
+
 // --- mediaSources --------------------------------------------------------------------------
 
 /**
