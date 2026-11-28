@@ -196,19 +196,36 @@ describe("the fileKey backfill", () => {
 });
 
 describe("purgeMedia never reports a takedown that did not happen", () => {
-  test("a failed object delete fails the purge and keeps the row in the trash", async () => {
-    const { mk, call, files, adapter } = await setup();
+  test("a failed object delete says so, keeps a durable record, and the queued task finishes it", async () => {
+    const { mk, call, files, adapter, driver, enqueued } = await setup();
     const ref = await upload(files, adapter, { prefix: "media" });
     const media = await call("createMedia", mk(EDITOR), { ref });
     await call("deleteMedia", mk(EDITOR), { id: media.id });
     adapter.failDeletes = true;
-    await expect(call("purgeMedia", mk(REVIEWER), { id: media.id })).rejects.toThrow(/dummy storage outage/);
-    const trash = await call("listTrash", mk(REVIEWER), {});
-    expect(trash.media.map((m: any) => m.id)).toContain(media.id);
-    // The retry, once storage is back, finishes the job.
+    const res = await call("purgeMedia", mk(REVIEWER), { id: media.id });
+    // Not reported as a takedown: the bytes are still served.
+    expect(res).toEqual({ ok: true, objectDeleted: false });
+    expect(await adapter.head(ref.key)).not.toBeNull();
+    expect(await driver.exec(`SELECT key FROM "cms_media_purges"`, [])).toEqual([{ key: ref.key }]);
+    // A new registration of that key is refused while the object is pending deletion.
+    await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(/being deleted/);
+    // The retry, once storage is back, finishes the job and drops the record.
+    const task = enqueued.find((t) => t.kind === "cms:purgeMediaObject")!;
+    expect(task.payload).toEqual({ key: ref.key });
     adapter.failDeletes = false;
-    await call("purgeMedia", mk(REVIEWER), { id: media.id });
+    await cmsTasks["cms:purgeMediaObject"](mk(EDITOR, true) as never, task.payload);
     expect(await adapter.head(ref.key)).toBeNull();
+    expect(await driver.exec(`SELECT key FROM "cms_media_purges"`, [])).toEqual([]);
+  });
+
+  test("an ordinary purge deletes the object at once and leaves no record", async () => {
+    const { mk, call, files, adapter, driver } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    const media = await call("createMedia", mk(EDITOR), { ref });
+    await call("deleteMedia", mk(EDITOR), { id: media.id });
+    expect(await call("purgeMedia", mk(REVIEWER), { id: media.id })).toEqual({ ok: true, objectDeleted: true });
+    expect(await adapter.head(ref.key)).toBeNull();
+    expect(await driver.exec(`SELECT key FROM "cms_media_purges"`, [])).toEqual([]);
   });
 });
 

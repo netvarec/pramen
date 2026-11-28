@@ -250,8 +250,10 @@ The type builder exposes **Delete type** when `listCmsCapabilities().typeDeletio
   file for at most that long. Purge those URLs at the zone too if a takedown must be immediate.
   `createMedia` accepts only a key under `<tenant>/media/` (what `signMediaUpload` mints), and
   only once: an app-private upload in the same tenant cannot be registered and re-signed, and
-  two rows can never share (and purge) one blob. `purgeMedia` deletes the bytes FIRST and fails
-  if that fails, leaving the row in the trash to retry. Active document types (HTML, SVG, any
+  two rows can never share (and purge) one blob. `purgeMedia` writes a durable record
+  (`cms_media_purges`) before deleting the row, then deletes the bytes; if storage fails it
+  answers `objectDeleted: false` and the `cms:purgeMediaObject` task (in `cmsTasks`, wire it)
+  retries until storage confirms. While a key has such a record, `createMedia` refuses it (409). Active document types (HTML, SVG, any
   `+xml`, XSLT, multipart) are served under a script-free sandbox CSP, and an upload must
   declare exactly one MIME type (a comma list is refused at signing). Put **Cloudflare Image Resizing** in front for
   on-the-fly resize/format: build URLs with `imageUrl(key, { width, format, origin })`

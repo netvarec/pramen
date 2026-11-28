@@ -40,6 +40,14 @@ there are no backward-compatibility guarantees yet.
   (400). A new `cmsMigrations` entry (`cms:2026-11-28-media-file-key`) fills the column for
   existing rows: where a store already holds such a pair, only the oldest row gets the key and
   the others stay NULL, so the backfill cannot fail the boot.
+- **`purgeMedia` keeps a durable handle on the object until storage confirms it is gone
+  (`@pramen/cms`).** It used to delete the bytes first and fail when that failed, which a
+  concurrent purge of a shared object, or a storage failure after the row was gone, could turn
+  into an object served at `/media` with nothing left to delete it from. Now it writes a
+  `cms_media_purges` record before deleting the row, collects the object (only once no row
+  holds its key) and drops the record after. A storage failure answers `objectDeleted: false`
+  and the new `cms:purgeMediaObject` task in `cmsTasks` retries. `createMedia` refuses a key
+  with a pending record (409), so a new registration never lands on bytes about to go.
 
 ### Changed
 
