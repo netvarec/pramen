@@ -20,7 +20,9 @@ import { DetailHeader } from "./detail-header";
 import { MediaGrid, MediaLibraryEmpty } from "./media-grid";
 import { editorCall, libraryImported, mediaSourceActions, MediaSourceDialog } from "./media-source-ui";
 import { mediaSources } from "./media-sources";
-import { controlShown } from "./controls";
+import { controlShown, MEDIA_KINDS_SHAPE } from "./controls";
+import { mediaOverview } from "./media-overview";
+import { MEDIA_VIEW_PARAM, parseMediaView, searchWithView, viewKind, type MediaView } from "./media-view";
 import { useIntent } from "./intents";
 import { fmtBytes, isImage, mediaExt } from "./media-format";
 import { mediaFileActions, slotAction } from "./media-file-actions";
@@ -2288,7 +2290,7 @@ export function mediaCountLabel(phase: ListPhase, count: number, hasMore: boolea
 const ALL_TAGS = "__all";
 
 export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) => void }) {
-  const { cms: { mediaTerms, mediaDownload, canEdit } } = useApp();
+  const { cms: { mediaTerms, mediaDownload, canEdit, counts } } = useApp();
   const { t } = useI18n();
   // A deployment may turn either half of the toolbar off (`hideControls`, see `controls.ts`).
   // Hidden means not rendered, never "rendered and ignored": the state each one drives stays
@@ -2312,7 +2314,40 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
   // filtering the page that arrived would sort or filter 60 of however many there are, which
   // is not sorting and not filtering.
   const [sort, setSort] = useState<MediaSort>("newest");
-  const [kind, setKind] = useState<MediaKind | null>(null);
+  // The VIEW (overview, all, or one kind) lives in the URL, `?view=` (see `media-view.ts`), so
+  // a reload and the way back keep it. The overview (`slots.mediaOverview`) exists only with
+  // the kind control shown: it is the control's first entry, and hiding the control leaves the
+  // plain grid, as it always did.
+  const overview = showFilters ? mediaOverview : null;
+  const viewOpts = { overview: overview !== null };
+  const searchParams = useSearchParams<Record<string, string | string[]>>();
+  const router = useRouter();
+  const { pathname } = useRoute();
+  const view = parseMediaView(searchParams[MEDIA_VIEW_PARAM], { ...viewOpts, kindControl: showFilters });
+  const kind = viewKind(view);
+  const onOverview = view === "overview";
+  // `replace`: choosing a view is not a place to go Back to, one entry per click would make
+  // Back step through every chip pressed.
+  const setView = (next: MediaView) => {
+    const search = typeof window === "undefined" ? "" : window.location.search;
+    const hash = typeof window === "undefined" ? "" : window.location.hash;
+    router.navigate(`${pathname}${searchWithView(search, next, viewOpts)}${hash}`, { replace: true });
+  };
+  const setKind = (k: MediaKind | null) => setView(k ?? "all");
+  // Bumped whenever the library changes under the overview (upload, import, trash, restore),
+  // which is its cue to refetch (`MediaOverviewProps.revision`).
+  const [revision, setRevision] = useState(0);
+  const bump = () => setRevision((r) => r + 1);
+  // The total for the header while the overview is up: it shows no grid, so the grid's own
+  // summary ("None yet", from a list that was never fetched) would be a lie. Only from the
+  // server's count; without one the header says nothing.
+  const [total, setTotal] = useState<number | null>(null);
+  useEffect(() => {
+    if (!onOverview || !counts) return;
+    let live = true;
+    api.countMedia().then((n) => { if (live) setTotal(n); }).catch(() => { if (live) setTotal(null); });
+    return () => { live = false; };
+  }, [api, onOverview, counts, revision]);
   // Two states for one search box. `query` is what the field shows and must update on every
   // keystroke; `search` is what the server is asked for, and lags it by `SEARCH_DEBOUNCE_MS`.
   // Without the split, either the field stutters or every letter is a round trip.
@@ -2356,14 +2391,15 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
 
   const fetchPage = useCallback(
     (offset: number, limit: number) =>
-      api.listMedia({ limit, offset, sort, kind: kind ?? undefined, q: search || undefined, term: term ?? undefined }),
+      // The overview shows no grid, so it fetches none; leaving it is a new query like any other.
+      onOverview ? Promise.resolve([] as Media[]) : api.listMedia({ limit, offset, sort, kind: kind ?? undefined, q: search || undefined, term: term ?? undefined }),
     // Changing any of them is a new query, and resets to page 0: appending a differently
     // ordered or narrowed page onto the one already on screen would interleave two
     // orderings, or show files the current filter excludes. The grid is KEPT while the new
     // page is in flight (a filter bar that blanks on every keystroke-pause is worse than one
     // that swaps), and a late answer to the previous filter is dropped rather than landing
     // over the current one, which the debounced search box made easy to hit.
-    [api, sort, kind, search, term],
+    [api, sort, kind, search, term, onOverview],
   );
   const list = usePagedList(fetchPage, PAGE_SIZE, onError, { keepRowsOnReset: true });
   const media = list.rows;
@@ -2385,6 +2421,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
       await api.restoreMedia(id);
       loadTrash();
       list.reload();
+      bump();
     } catch (e) {
       onError(errMsg(e));
     }
@@ -2406,6 +2443,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
     try {
       for (const f of Array.from(files)) await api.uploadMedia(f);
       list.reload(); // refresh from the top
+      bump();
     } catch (e) {
       onError(errMsg(e));
     } finally {
@@ -2415,7 +2453,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
 
   return (
     <>
-      <Hero lead={t("media.lead")} em={mediaCountLabel(list.phase, media.length, list.hasMore, narrowed)}>
+      <Hero lead={t("media.lead")} em={onOverview ? (total === null ? "" : mediaCountLabel("ready", total, false, false)) : mediaCountLabel(list.phase, media.length, list.hasMore, narrowed)}>
         {/* A real `Button` driving a hidden input, not a `<label>` painted to look like one.
             The lookalike had to restate podoba's primary fill by hand, and once the mint
             wrapper was gone the two "primary" actions in this app were visibly different
@@ -2437,12 +2475,30 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             SCREEN's identity and its one primary action, and a row of controls in it would be
             the mint-pill mistake again: a second cluster competing with the artwork. They sit
             with the thing they act on. */}
-        {showSearch || showFilters ? (
+        {/* The kind control as tabs: a row of its own, above the toolbar, because podoba's
+            SectionTabs is a full-width section row (it scrolls sideways on a phone) and does
+            not sit level with the toolbar's fields. Same entries and views as the chips. */}
+        {showFilters && MEDIA_KINDS_SHAPE === "tabs" ? (
+          <SectionTabs
+            className="mb-3"
+            tabs={[
+              ...(overview ? [{ key: "overview", label: overview.label() }] : []),
+              { key: "all", label: t("media.kind.all") },
+              ...MEDIA_KINDS.map((k) => ({ key: k, label: t(MEDIA_KIND_KEYS[k]) })),
+            ]}
+            active={view}
+            onChange={(k) => setView(k as MediaView)}
+          />
+        ) : null}
+        {/* Empty on the overview with tabs (nothing in it acts on an overview), so not drawn. */}
+        {(showSearch || showFilters) && !(onOverview && MEDIA_KINDS_SHAPE === "tabs") ? (
           <div className="mb-4 flex flex-wrap items-center gap-2">
             {/* Matches the filename AND the alt text: the only human description a media row
                 carries, so searching for "logo" finds the file somebody described as one even
                 when the upload was called `IMG_2831.png`. */}
-            {showSearch ? (
+            {/* Search, order and tags act on the GRID, so the overview, which shows none, leaves
+                them out rather than offering controls that change nothing on screen. */}
+            {showSearch && !onOverview ? (
               <SearchField
                 aria-label={t("media.searchLabel")}
                 placeholder={t("media.searchPlaceholder")}
@@ -2453,6 +2509,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             ) : null}
             {showFilters ? (
               <>
+                {onOverview ? null : (<>
                 {/* A menu, not podoba's `Select`: that is a form FIELD (a stacked visible label
                     over a trigger, sized and spaced for a form), and in a toolbar it would stand a
                     head taller than the chips beside it. A trigger showing the current order is the
@@ -2488,23 +2545,38 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
                     </DropdownMenu>
                   </DropdownMenuTrigger>
                 ) : null}
+                </>)}
                 {/* Buttons, not a second dropdown: five buckets is few enough to show, and a filter
                     you can see the state of without opening it is the point of a filter bar. "All"
-                    is `null` rather than a sixth kind: the server's absent-means-everything, said
-                    once, on the side that has the state. */}
-                <div className="flex flex-wrap items-center gap-1">
-                  <FilterChip active={kind === null} onPress={() => setKind(null)}>{t("media.kind.all")}</FilterChip>
-                  {MEDIA_KINDS.map((k) => (
-                    <FilterChip key={k} active={kind === k} onPress={() => setKind(kind === k ? null : k)}>
-                      {t(MEDIA_KIND_KEYS[k])}
-                    </FilterChip>
-                  ))}
-                </div>
+                    is a view of its own rather than a sixth kind: the server's absent-means-
+                    everything, said once, on the side that has the state. The overview, when the
+                    deployment has one, comes first. `mediaKinds: "tabs"` draws the same entries as
+                    podoba's SectionTabs, on the row above (see there). */}
+                {MEDIA_KINDS_SHAPE === "tabs" ? null : (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {overview ? <FilterChip active={onOverview} onPress={() => setView("overview")}>{overview.label()}</FilterChip> : null}
+                    <FilterChip active={view === "all"} onPress={() => setKind(null)}>{t("media.kind.all")}</FilterChip>
+                    {MEDIA_KINDS.map((k) => (
+                      <FilterChip key={k} active={kind === k} onPress={() => setKind(kind === k ? null : k)}>
+                        {t(MEDIA_KIND_KEYS[k])}
+                      </FilterChip>
+                    ))}
+                  </div>
+                )}
               </>
             ) : null}
           </div>
         ) : null}
-        {list.phase === "failed" ? (
+        {onOverview && overview ? (
+          <overview.Component
+            recent={(k, limit) => api.listMedia({ limit, offset: 0, sort: "newest", kind: k ?? undefined })}
+            {...(counts ? { count: (k: MediaKind | null) => api.countMedia(k ?? undefined) } : {})}
+            url={(m) => api.resolve(`/media/${m.file.key}`)}
+            onKind={(k) => setKind(k)}
+            onOpen={(id) => { api.getMedia(id).then((m) => { if (m) setSelected(m); }).catch((e) => onError(errMsg(e))); }}
+            revision={revision}
+          />
+        ) : list.phase === "failed" ? (
           <LoadFailed onRetry={list.reload} />
         ) : list.phase === "loading" && media.length === 0 ? (
           <p className="text-fg-subtle">{t("common.loading")}</p>
@@ -2527,7 +2599,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
           // what a tile SAYS and what opening it does, the slot decides how it looks.
           <MediaGrid label={t("media.gridLabel")} tiles={media.map((m) => mediaTile(api, m, selected?.id === m.id, () => setSelected(m)))} />
         )}
-        {list.hasMore ? (
+        {list.hasMore && !onOverview ? (
           <div className="mt-3.5 text-center">
             <Button variant="secondary" size="sm" isDisabled={list.loading} onPress={list.loadMore}>{t("common.loadMore")}</Button>
           </div>
@@ -2580,6 +2652,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
                 setSelected(null);
                 list.patch((prev) => prev.filter((x) => x.id !== id));
                 loadTrash();
+                bump();
               },
               // Only under a tag filter: retagging can move the file out of (or into) the
               // narrowing. Unfiltered, nothing on screen changed.
@@ -2592,7 +2665,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             source={source}
             call={call}
             onClose={() => setSource(null)}
-            onImported={libraryImported({ close: () => setSource(null), reload: list.reload })}
+            onImported={libraryImported({ close: () => setSource(null), reload: () => { list.reload(); bump(); } })}
           />
         ) : null}
       </div>

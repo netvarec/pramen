@@ -212,6 +212,8 @@ export class Api {
    * everybody can get one argument out of step. */
   listMedia = (opts: { limit?: number; offset?: number; sort?: MediaSort; kind?: MediaKind; q?: string; term?: string } = {}) =>
     this.call<Media[]>("listMedia", { limit: opts.limit ?? 50, offset: opts.offset ?? 0, sort: opts.sort, kind: opts.kind, q: opts.q, term: opts.term });
+  /** How many files `listMedia({ kind })` would list, uncapped (`cms.counts`). */
+  countMedia = (kind?: MediaKind) => this.call<number>("countMedia", kind ? { kind } : {});
   getMedia = (id: string) => this.call<Media | null>("getMedia", { id });
   updateMedia = (id: string, alt: string | null) => this.call<Media>("updateMedia", { id, alt });
   /** A signed, expiring url that DOWNLOADS the file under its original name (the server

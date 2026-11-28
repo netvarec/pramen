@@ -22,10 +22,10 @@
 // account-menu item from the shell) has to be checked against something that exists at runtime.
 
 import type { ComponentType, ReactNode } from "react";
-import type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, JsonValue, Media, RpcInput } from "./types";
+import type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, JsonValue, Media, MediaKind, RpcInput } from "./types";
 import type { NavGlyph, NavSection } from "./nav";
 
-export type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, Media } from "./types";
+export type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, Media, MediaKind } from "./types";
 
 /**
  * What an action handed to a slot rejects with (docs/decisions/0001): the server's message,
@@ -293,6 +293,39 @@ export interface MediaGridProps {
 export interface MediaLibraryEmptyProps {
   title: string;
   description: string;
+}
+
+// --- mediaOverview -------------------------------------------------------------------------
+
+/**
+ * What the library overview is handed (`slots.mediaOverview`, docs/decisions/0001, X2): the
+ * content of the Media screen before a kind is chosen, e.g. counts and the newest files per
+ * kind. Every read goes through the caller's session, so it shows what the grid would.
+ */
+export interface MediaOverviewProps {
+  /** Newest files of one kind (`null`: of every kind): a short strip, not a page. */
+  recent(kind: MediaKind | null, limit: number): Promise<Media[]>;
+  /** How many files of one kind there are, uncapped. ABSENT on a server without counts, so
+   * an overview never shows a number taken from a capped list. */
+  count?(kind: MediaKind | null): Promise<number>;
+  /** Where a file's bytes load from, for an `<img>` or a link. */
+  url(media: Media): string;
+  /** Switch to one kind's grid; `null` is the "All" view, not the overview. */
+  onKind(kind: MediaKind | null): void;
+  /** Open one file's detail, as a tile in the grid does. */
+  onOpen(mediaId: string): void;
+  /** Bumped after an upload, an import, a trash or a restore: refetch when it changes. */
+  revision: number;
+}
+
+/** `slots.mediaOverview`: export `mediaOverview` as this, or `null` (the default: no overview,
+ * the screen opens on the grid). One export carrying both halves, so a theme cannot ship the
+ * component without the label its tab or chip is drawn with. When present it is the FIRST
+ * entry of the kind control and the default view (`?view=overview`). */
+export interface MediaOverviewSlot {
+  /** The entry's label ("Overview"), evaluated at render so it follows the language. */
+  label(): string;
+  Component: ComponentType<MediaOverviewProps>;
 }
 
 // --- mediaSources --------------------------------------------------------------------------

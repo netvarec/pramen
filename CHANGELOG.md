@@ -16,6 +16,13 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **Media library views (`@pramen/cms-editor`; docs/decisions/0001, X2).** The view is in the
+  URL (`?view=overview|all|<kind>`), so a reload keeps it. `slots.mediaOverview` (default
+  `null`) is a first view before a kind is chosen, handed `recent`, `count` (with the server's
+  `counts`), `url`, `onKind`, `onOpen` and a `revision`; when present it is the first entry of
+  the kind control and the default view. Runtime config `mediaKinds: "tabs"` draws the kind
+  control as podoba `SectionTabs` instead of chips. `hideControls: ["mediaFilters"]` still
+  leaves the plain grid. Without the slot and the option, nothing changes.
 - **`section` on `adminPage()` and `adminPanel()` (`@pramen/cms`; docs/decisions/0001, X5).**
   `section: { contentType: "page" }` declares that a custom screen also appears as a tab under
   that content type's page list. Validated at boot (exactly one known parent key, a slug of the

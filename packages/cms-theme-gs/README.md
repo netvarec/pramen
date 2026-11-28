@@ -15,9 +15,10 @@ editor's public seams only:
   | `nav` | Schema editor and account settings out of the bar ("Content structure" goes to the account menu), Users promoted into the first group, empty groups dropped. |
   | `account` | GS's bar avatar: podoba's `Avatar` at its default size, with the picture the provider sent (`me.profile.picture`) and the editor's own menu behind it. |
 
-  `mediaSources` is the one slot the theme leaves alone (`GS_UNTHEMED_SLOTS`): it is the
+  Two slots the theme leaves alone (`GS_UNTHEMED_SLOTS`). `mediaSources` is the
   deployment's own external stores, not a look. Pass yours through `gsEditor({ slots: { mediaSources } })`;
-  on Media its actions land in the upload hub next to the upload button.
+  on Media its actions land in the upload hub next to the upload button. `mediaOverview` is not
+  themed yet, so Media opens on the grid until the theme's own overview lands (or you pass yours).
 - **A stylesheet** (`@pramen/cms-theme-gs/theme.css`) your own Tailwind entry imports.
 - **A build helper** (`gsEditor()`) that returns the theme's `buildEditor` options, and the
   **recommended shell settings** (`gsAdmin`) for `pramenCms({ admin })`.
