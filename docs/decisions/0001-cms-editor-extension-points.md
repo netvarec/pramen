@@ -20,8 +20,9 @@ evidence that the seam is wanted, and a contract narrow enough to keep.
   which export a module has, and the default would not be type-checked against the contract.
 - **"No slot" is a default that exports `null`.** `mediaOverview`, `mediaUpload`,
   `typeOverview` and `createMenu` default to a module exporting `null` (typed
-  `ComponentType<P> | null`), like `mediaSources` defaults to `[]`. The editor then behaves as
-  today.
+  `ComponentType<P> | null`; for `mediaOverview` the export is `{ label(): string; Component:
+  ComponentType<MediaOverviewProps> } | null`, see X2), like `mediaSources` defaults to `[]`.
+  The editor then behaves as today.
 - **Labels are functions** (`label(): string`), evaluated at render, so they follow the
   editor's language. A string at module level is evaluated before the locale is set.
 - **What a caller may not do is absent, not flagged.** An action the editor would not offer
