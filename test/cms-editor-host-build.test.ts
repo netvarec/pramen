@@ -238,6 +238,9 @@ describe("buildEditor", () => {
     // takes the frame and the next test takes the whole detail.
     const { mediaFile: _mediaFile, ...slots } = await writeTheme(dir);
     const js = await build({ slots });
+    // The positive control for every "module is gone" assertion below and in the mediaFile
+    // case: the default `mediaFile` IS linked here, so the path-comment format is pinned.
+    expect(js).toContain("cms-editor/src/media-file.tsx\n");
     for (const marker of ["pageHeader", "home", "detailHeader", "mediaDetail", "mediaGrid", "mediaLibraryEmpty", "account", "mediaSources"]) {
       expect(js, marker).toContain(`"data-theme-slot": "${marker}"`);
     }

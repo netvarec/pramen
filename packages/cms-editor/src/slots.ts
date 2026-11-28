@@ -227,6 +227,9 @@ export interface MediaDetailFrameProps {
  * What the caller may not do is ABSENT rather than flagged: no `saveAlt`/`trash` without
  * `canEdit`, no `download` without `cms.mediaDownload`, no `tags` without `cms.mediaTerms` (and
  * no `tags.set` without `canEdit`). Every action rejects with a {@link SlotError}.
+ *
+ * Only `tags.load` is stable across renders; the other actions are new functions on each one.
+ * Call them from handlers, not from effects that list them as dependencies.
  */
 export interface MediaFileProps {
   media: Media;
@@ -236,9 +239,10 @@ export interface MediaFileProps {
     /** Media vocabularies, and their terms by vocabulary slug. */
     taxa: { id: string; slug: string; label: string }[];
     terms: Record<string, { id: string; label: string }[]>;
-    /** The term ids this file has now. */
+    /** The term ids this file has now. STABLE for the open file, so it is safe in effect deps. */
     load(): Promise<string[]>;
-    /** Replace the file's terms with exactly these. */
+    /** Replace the file's terms with exactly these. Never call it after `load` rejected: the
+     * current terms are unknown then, and a set would silently drop every term not ticked. */
     set?(termIds: string[]): Promise<void>;
   };
   /** Save the alt text (`null` clears it). Resolves with the saved row. */

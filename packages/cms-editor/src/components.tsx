@@ -20,9 +20,9 @@ import { editorCall, libraryImported, mediaSourceActions, MediaSourceDialog } fr
 import { mediaSources } from "./media-sources";
 import { controlShown } from "./controls";
 import { useIntent } from "./intents";
-import { fallbackFilename, fmtBytes, isImage, mediaExt } from "./media-format";
+import { fmtBytes, isImage, mediaExt } from "./media-format";
+import { mediaFileActions, slotAction } from "./media-file-actions";
 import { MediaFile } from "./media-file";
-import type { SlotError } from "./slots";
 import { pagePreviewHref, sitePreviewUrl } from "./preview";
 import type { Config } from "./api";
 import type { HomeLanding, MediaSource, MediaTile } from "./slots";
@@ -2305,44 +2305,30 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             media={selected}
             url={api.resolve(`/media/${selected.file.key}`)}
             close={() => setSelected(null)}
-            {...(canEdit
-              ? {
-                  saveAlt: slotAction(async (alt: string | null) => {
-                    const saved = await api.updateMedia(selected.id, alt);
-                    setSelected(saved);
-                    // Patched in place, except under a SEARCH: it matches the alt text too, so
-                    // the edit can move the file out of (or into) what is on screen.
-                    if (search) list.reload(); else list.patch((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
-                    return saved;
-                  }),
-                  trash: slotAction(async () => {
-                    await api.deleteMedia(selected.id);
-                    setSelected(null);
-                    list.patch((prev) => prev.filter((x) => x.id !== selected.id));
-                    loadTrash();
-                  }),
-                }
-              : {})}
-            {...(mediaDownload ? { download: slotAction(() => downloadMedia(api, selected)) } : {})}
-            {...(mediaTerms
-              ? {
-                  tags: {
-                    taxa,
-                    terms,
-                    load: loadSelectedTerms,
-                    ...(canEdit
-                      ? {
-                          set: slotAction(async (ids: string[]) => {
-                            await api.setMediaTerms(selected.id, ids);
-                            // Only under a tag filter: retagging can move the file out of (or
-                            // into) the narrowing. Unfiltered, nothing on screen changed.
-                            if (term) list.reload();
-                          }),
-                        }
-                      : {}),
-                  },
-                }
-              : {})}
+            {...mediaFileActions({
+              api,
+              media: selected,
+              canEdit,
+              mediaDownload,
+              mediaTerms,
+              taxa,
+              terms,
+              loadTerms: loadSelectedTerms,
+              onSaved: (saved) => {
+                setSelected(saved);
+                // Patched in place, except under a SEARCH: it matches the alt text too, so the
+                // edit can move the file out of (or into) what is on screen.
+                if (search) list.reload(); else list.patch((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+              },
+              onTrashed: (id) => {
+                setSelected(null);
+                list.patch((prev) => prev.filter((x) => x.id !== id));
+                loadTrash();
+              },
+              // Only under a tag filter: retagging can move the file out of (or into) the
+              // narrowing. Unfiltered, nothing on screen changed.
+              onTermsSet: () => { if (term) list.reload(); },
+            })}
           />
         ) : null}
         {source ? (
@@ -2356,40 +2342,6 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
       </div>
     </>
   );
-}
-
-/** An action handed to a slot: on failure it rejects with a `SlotError` (message, code,
- * status), never an editor-internal error class, and the editor does not banner it. */
-function slotAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
-  return async (...args: A) => {
-    try {
-      return await fn(...args);
-    } catch (e) {
-      const error: SlotError = e instanceof ApiError ? { message: e.message, code: e.code, status: e.status } : { message: errMsg(e) };
-      throw error;
-    }
-  };
-}
-
-/** Download a media file under the name it was uploaded with.
- *
- * `/media/<key>` serves inline and would save under the opaque storage key, so this mints
- * the signed attachment url instead, through a temporary anchor rather than `location.href`:
- * if the server ever did not send `Content-Disposition: attachment`, assigning location would
- * navigate the editor away from itself. `target="_blank"` is what actually guarantees it never
- * is: a row stored without a filename gets no `content-disposition` at all, and the `download`
- * attribute is ignored cross-origin (the standalone-editor topology `CORS_ORIGINS` exists for).
- * The fallback name keeps such a row saving as something openable. */
-async function downloadMedia(api: Api, media: Media): Promise<void> {
-  const signed = await api.signMediaDownload(media.id);
-  const a = document.createElement("a");
-  a.href = api.resolve(signed.url);
-  a.rel = "noreferrer";
-  a.target = "_blank";
-  a.download = media.file.filename ?? fallbackFilename(media);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
 }
 
 // --- users management (admin) ------------------------------------------------
