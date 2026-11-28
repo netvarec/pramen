@@ -344,6 +344,10 @@ export interface EntryLabels {
   /** The create action and the create dialog's title: `"New article"`, `"Nový článek"`. The
    * button shows it after a `+`. */
   readonly newItem?: string;
+  /** One sentence under the create dialog's title, saying what this kind of entry is for:
+   * `"An article appears in the news feed on the home page."`. The dialog shows no
+   * description when it is missing. */
+  readonly createDescription?: string;
   /** The noun a count uses, WITHOUT the number, per CLDR plural category of the editor's
    * language: `{ one: "článek", few: "články", many: "článku", other: "článků" }`. `other` is
    * required, and a category left out uses it. English needs `one` and `other`. */
@@ -359,13 +363,14 @@ const PLURAL_CATEGORIES = new Set(["zero", "one", "two", "few", "many", "other"]
  */
 export function normalizeEntryLabels(v: unknown, what = "labels"): EntryLabels | null {
   if (v === undefined || v === null) return null;
-  if (typeof v !== "object" || Array.isArray(v)) throw new BadRequest(`${what} must be an object of { newItem?, count? }`);
+  if (typeof v !== "object" || Array.isArray(v)) throw new BadRequest(`${what} must be an object of { newItem?, createDescription?, count? }`);
   const o = v as Record<string, unknown>;
   for (const k of Object.keys(o)) {
-    if (k !== "newItem" && k !== "count") throw new BadRequest(`${what}: unknown key '${k}' (expected newItem, count)`);
+    if (k !== "newItem" && k !== "createDescription" && k !== "count") throw new BadRequest(`${what}: unknown key '${k}' (expected newItem, createDescription, count)`);
   }
-  const out: { newItem?: string; count?: Record<string, string> } = {};
+  const out: { newItem?: string; createDescription?: string; count?: Record<string, string> } = {};
   if (o.newItem !== undefined && o.newItem !== null) out.newItem = assertLabel(o.newItem, `${what}.newItem`);
+  if (o.createDescription !== undefined && o.createDescription !== null) out.createDescription = assertLabel(o.createDescription, `${what}.createDescription`);
   if (o.count !== undefined && o.count !== null) {
     if (typeof o.count !== "object" || Array.isArray(o.count)) throw new BadRequest(`${what}.count must be an object of plural forms`);
     const count: Record<string, string> = {};
@@ -378,7 +383,7 @@ export function normalizeEntryLabels(v: unknown, what = "labels"): EntryLabels |
     if (count.other === undefined) throw new BadRequest(`${what}.count needs \`other\`, the form every language has`);
     out.count = count;
   }
-  return out.newItem === undefined && out.count === undefined ? null : (out as EntryLabels);
+  return out.newItem === undefined && out.createDescription === undefined && out.count === undefined ? null : (out as EntryLabels);
 }
 
 /** A developer-authored content type: a page template. Page-level `fields`, named `regions`

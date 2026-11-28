@@ -21,7 +21,7 @@ import {
   resolveLocale,
   type PluralForms,
 } from "../packages/cms-editor/src/i18n";
-import { collectionCountForms, collectionNewButton, declaredNewItem, pageCountForms, pageNewButton } from "../packages/cms-editor/src/entry-labels";
+import { collectionCountForms, collectionNewButton, declaredCreateDescription, declaredNewItem, pageCountForms, pageNewButton } from "../packages/cms-editor/src/entry-labels";
 import { listSummary } from "../packages/cms-editor/src/list-state";
 import { adminLang } from "../packages/cms-astro/src/admin";
 import { normalizeEntryLabels } from "../packages/cms/src/index";
@@ -276,6 +276,14 @@ describe("declaring labels in @pramen/cms", () => {
     expect(normalizeEntryLabels(undefined)).toBeNull();
     expect(normalizeEntryLabels({})).toBeNull();
     expect(normalizeEntryLabels({ newItem: " Nový článek ", count: { one: "článek", other: "článků" } })).toEqual({ newItem: "Nový článek", count: { one: "článek", other: "článků" } });
+    expect(normalizeEntryLabels({ createDescription: " Zobrazí se v aktualitách. " })).toEqual({ createDescription: "Zobrazí se v aktualitách." });
+    expect(() => normalizeEntryLabels({ createDescription: " " })).toThrow();
+  });
+
+  test("the create dialog's description comes from the type, or there is none", () => {
+    expect(declaredCreateDescription({ labels: { createDescription: "Zobrazí se v aktualitách." } })).toBe("Zobrazí se v aktualitách.");
+    expect(declaredCreateDescription({ labels: { newItem: "Nový článek" } })).toBeUndefined();
+    expect(declaredCreateDescription(undefined)).toBeUndefined();
   });
 
   test("refuses what the editor could never show", () => {

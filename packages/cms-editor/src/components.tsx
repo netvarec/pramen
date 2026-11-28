@@ -2,7 +2,9 @@
 // route modules under `routes/` are thin adapters: they pull `api`/`me`/`setError` from
 // the app context and wire URL params + navigation into these components.
 
-import { Button, Dialog, type DialogSize, DropdownMenu, DropdownMenuItem, DropdownMenuTrigger, Input, SearchField, Table, type TableColumn, Textarea } from "@podoba/react";
+import { Button, CollectionEmptyMessage, Dialog, type DialogSize, DropdownMenu, DropdownMenuItem, DropdownMenuTrigger, Input, SearchField, SectionTabs, Table, type TableColumn, Textarea } from "@podoba/react";
+import { useRoute, useRouter, useSearchParams } from "@buzola/router";
+import { routedClick } from "./chrome-shared";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { dropInLowerHalf, dropMarked, moveToSlot, useDragAutoScroll } from "./block-drag";
 import { Api, ApiError } from "./api";
@@ -10,7 +12,7 @@ import { CONTROL, FieldForm, formatWhen, fromLocalInput, slugify, toLocalInput }
 import { BELOW_APP_BAR, BELOW_PAGE_TOOLBAR, CONTENT, INSPECTOR_MAX_H, PAGE_TOOLBAR_H, ROW, WRAP } from "./chrome";
 import { getI18n, t, useI18n, type TextKey } from "./i18n";
 import { rich } from "./i18n/rich";
-import { collectionCountForms, collectionNewButton, declaredNewItem, pageCountForms, pageNewButton } from "./entry-labels";
+import { collectionCountForms, collectionNewButton, declaredCreateDescription, declaredNewItem, pageCountForms, pageNewButton } from "./entry-labels";
 import { listSummary, LoadFailed, rowLabel, usePagedList, type ListPhase } from "./list-state";
 import { useCrumb } from "./breadcrumb";
 import { PageHeader } from "./page-header";
@@ -328,6 +330,48 @@ export function Notice({ children, action }: { children: ReactNode; action?: Rea
  * `COLLECTION_PAGE_SIZE` below. */
 const PAGE_LIST_SIZE = 50;
 
+/**
+ * The status tabs over a page list, each the set of statuses it shows.
+ *
+ * "Drafts" is every status that is not on the site and not filed away: `draft`, `review` and
+ * `rejected`. A tab per status would be five, and a set that left `rejected` out (the easy one
+ * to forget) would have a page that shows in no tab but "All". Server-side
+ * (`listPages({ status })`, declared as `cms.pagesByStatus`): a tab filtering one loaded page
+ * would lose every match past it.
+ */
+export const PAGE_STATUS_TABS = [
+  { key: "all", statuses: null },
+  { key: "published", statuses: ["published"] },
+  { key: "drafts", statuses: ["draft", "review", "rejected"] },
+  { key: "archived", statuses: ["archived"] },
+] as const satisfies readonly { key: string; statuses: readonly string[] | null }[];
+export type PageStatusTab = (typeof PAGE_STATUS_TABS)[number]["key"];
+
+/** The tab a `?status=` value names; anything else (absent, stale, typed by hand) is "all". */
+export function pageStatusTab(value: unknown): PageStatusTab {
+  return PAGE_STATUS_TABS.find((x) => x.key === value)?.key ?? "all";
+}
+
+/** The `listPages` filter for a tab: `undefined` for "all", so the request is the one every
+ * older server understands. */
+export function statusFilter(tab: PageStatusTab): string[] | undefined {
+  const statuses = PAGE_STATUS_TABS.find((x) => x.key === tab)?.statuses;
+  return statuses ? [...statuses] : undefined;
+}
+
+/** What a page row's menu offers. Open and Settings for everyone who sees the list (the
+ * editor's inspector shows the same panels to them). Duplicate and Archive need an author
+ * (`canEdit`) and, for Duplicate, a server that has `duplicatePage` (`cms.pageDuplication`);
+ * Archive is pointless on an archived page. */
+export function pageRowActionIds(page: Pick<Page, "status">, canEdit: boolean, pageDuplication: boolean): ("open" | "settings" | "duplicate" | "archive")[] {
+  return [
+    "open",
+    "settings",
+    ...(canEdit && pageDuplication ? (["duplicate"] as const) : []),
+    ...(canEdit && page.status !== "archived" ? (["archive"] as const) : []),
+  ];
+}
+
 /** The page list, loading its own rows. `type` scopes it to one content type: the fetch asks
  * the SERVER for that type (narrowing a capped list here would drop the tail of every type),
  * the heading is the type's name, and the create modal opens on that type instead of asking
@@ -340,8 +384,21 @@ const PAGE_LIST_SIZE = 50;
  * a count that is really the server's cap. */
 export function PageList({ api, type, onOpen, onError }: { api: Api; type?: ContentType; onOpen: (p: Page) => void; onError: (s: string) => void }) {
   // From the SERVER (listCmsCapabilities), not a local flag. See `CmsCapabilities`.
-  const { cms: { multilingual, canEdit }, cmsReady, contentTypes } = useApp();
+  const { cms: { multilingual, pagesByStatus, pageDuplication, canEdit }, cmsReady, contentTypes } = useApp();
   const { t } = useI18n();
+  const router = useRouter();
+  const { pathname } = useRoute();
+  // The tab is in the URL, so a reload and the way back from a page keep it. Ignored on a
+  // server that cannot filter by status, where the tabs are not drawn at all.
+  // The hook is called on EVERY render: `pagesByStatus` starts false and turns true when the
+  // capability call answers, which can be after this list mounted, and a hook that appears
+  // mid-life breaks React's hook order.
+  const search = useSearchParams<Record<string, string | string[]>>();
+  const tab = pagesByStatus ? pageStatusTab(search.status) : "all";
+  const setTab = (next: PageStatusTab) => router.navigate(next === "all" ? pathname : `${pathname}?status=${next}`, { replace: true });
+  const [duplicating, setDuplicating] = useState<Page | null>(null);
+  const [archiving, setArchiving] = useState<Page | null>(null);
+  const [settingsFor, setSettingsFor] = useState<Page | null>(null);
   // Whose words the list uses: its own type's, or on the pooled list the ONE type there is.
   // A single-type deployment lists its pages pooled at `/`, and it is exactly the deployment
   // that would otherwise never see the labels it declared.
@@ -360,8 +417,8 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   // `/types/b`), and keeping the rows would leave the previous type's pages under the new
   // type's heading until the fetch lands, and permanently if it fails.
   const fetchPage = useCallback(
-    (offset: number, limit: number) => api.listPages({ contentType, limit, offset }),
-    [api, contentType],
+    (offset: number, limit: number) => api.listPages({ contentType, status: statusFilter(tab), limit, offset }),
+    [api, contentType, tab],
   );
   const list = usePagedList(fetchPage, PAGE_LIST_SIZE, onError);
   const pages = list.rows;
@@ -379,11 +436,46 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   const count = listSummary(list.phase, pages.length, { empty: t("common.noneYet"), forms: pageCountForms(wording) }, list.hasMore);
   // No client-side sorting: the rows are one server page of a longer list, and sorting what
   // happens to be loaded would present a partial order as the whole one.
+  // The title is a real link (middle-click, "open in new tab"), and the way to open a page.
+  const pageHref = (p: Page) => router.buildPagePath("page", { pageId: p.id });
+  // One row menu for both ways in: the "⋯" trigger and the context menu (right-click, long
+  // press, Shift+F10).
+  const rowMenu = (p: Page): { id: string; label: string; destructive?: boolean; onSelect: () => void }[] =>
+    pageRowActionIds(p, canEdit, pageDuplication).map((id) => ({
+      id,
+      label: t(`pages.action.${id}`),
+      ...(id === "archive" ? { destructive: true } : {}),
+      onSelect: () => (id === "open" ? onOpen(p) : id === "settings" ? setSettingsFor(p) : id === "duplicate" ? setDuplicating(p) : setArchiving(p)),
+    }));
   const pageColumns: TableColumn<Page>[] = [
-    { key: "title", header: t("table.title"), render: (p) => <span className="font-medium">{p.title || <Dim>{t("common.untitled")}</Dim>}</span> },
-    { key: "slug", header: t("table.slug"), render: (p) => <span className="text-fg-subtle">/{p.slug}</span> },
+    {
+      key: "title",
+      header: t("table.title"),
+      render: (p) => (
+        <a href={pageHref(p)} onClick={routedClick(() => onOpen(p))} className="rounded-sm font-medium text-fg no-underline outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          {p.title || <Dim>{t("common.untitled")}</Dim>}
+        </a>
+      ),
+    },
+    // `text-fg-muted`, not `-subtle`: the slug is what tells two same-titled pages apart, and
+    // the subtle ink failed contrast on the card ground.
+    { key: "slug", header: t("table.slug"), render: (p) => <span className="text-fg-muted">/{p.slug}</span> },
     ...(multilingual ? [{ key: "locale", header: t("table.language"), render: (p: Page) => <span className="text-fg-subtle">{p.locale}</span> }] : []),
     { key: "status", header: t("table.status"), render: (p) => <Pill status={p.status}>{statusLabel(p.status)}</Pill> },
+    {
+      key: "actions",
+      header: <span className="sr-only">{t("pages.rowActions")}</span>,
+      render: (p) => (
+        <DropdownMenuTrigger>
+          <Button variant="ghost" size="sm" aria-label={t("pages.rowActionsFor", { title: p.title || t("common.untitled") })} className="px-2">⋯</Button>
+          <DropdownMenu aria-label={t("pages.rowActions")} onAction={(key) => rowMenu(p).find((x) => x.id === key)?.onSelect()}>
+            {rowMenu(p).map((x) => (
+              <DropdownMenuItem key={x.id} id={x.id} {...(x.destructive ? { className: "text-danger" } : {})}>{x.label}</DropdownMenuItem>
+            ))}
+          </DropdownMenu>
+        </DropdownMenuTrigger>
+      ),
+    },
   ];
   return (
     <>
@@ -391,6 +483,14 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
         <Button className="shrink-0" onPress={() => setCreating(true)}>{pageNewButton(wording)}</Button>
       </Hero>
       <div className={WRAP}>
+        {pagesByStatus ? (
+          <SectionTabs
+            className="mb-6"
+            active={tab}
+            onChange={(key) => setTab(pageStatusTab(key))}
+            tabs={PAGE_STATUS_TABS.map((x) => ({ key: x.key, label: t(`pages.tab.${x.key}`) }))}
+          />
+        ) : null}
         <div className="flex flex-col gap-2">
           {pages.length > 0 ? (
             <Table
@@ -398,11 +498,26 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
               data={pages}
               getRowKey={(p) => p.id}
               getRowProps={(p) => ({ "aria-label": rowLabel(p.title || t("common.untitled"), `/${p.slug}`, multilingual ? p.locale : null, statusLabel(p.status)) })}
-              onRowClick={onOpen}
+              // No `onRowClick`: the row is not a button. The title link opens the page (and
+              // middle-clicks), the "⋯" trigger in the last column opens the row menu, and
+              // the same menu is on right-click, long press and Shift+F10. A link inside a
+              // row-button would be a nested control and a second Tab stop doing the same thing.
+              rowActionsLabel={t("pages.rowActions")}
+              rowActions={(p) => [
+                { id: "page", items: rowMenu(p).filter((x) => !x.destructive) },
+                ...(rowMenu(p).some((x) => x.destructive) ? [{ id: "retire", items: rowMenu(p).filter((x) => x.destructive) }] : []),
+              ]}
               aria-label={type?.name ?? t("pages.lead")}
             />
           ) : null}
-          {list.phase === "ready" && pages.length === 0 ? <p className="text-fg-subtle">{blockTypes.length === 0 ? t("pages.emptyNoTypes") : t("pages.empty")}</p> : null}
+          {list.phase === "ready" && pages.length === 0 ? (
+            tab !== "all" ? (
+              // A claim about the FILTER, not the list: the way out is another tab.
+              <CollectionEmptyMessage message={t("pages.emptyFiltered")} nextStep={<button type="button" className="underline" onClick={() => setTab("all")}>{t("pages.showAll")}</button>} />
+            ) : (
+              <p className="text-fg-subtle">{blockTypes.length === 0 ? t("pages.emptyNoTypes") : t("pages.empty")}</p>
+            )
+          ) : null}
           {list.phase === "failed" ? <LoadFailed onRetry={list.reload} /> : null}
         </div>
         {list.hasMore ? (
@@ -412,7 +527,97 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
         ) : null}
       </div>
       {creating ? <CreatePage api={api} type={type} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); list.reload(); }} /> : null}
+      {duplicating ? (
+        <DuplicatePage
+          api={api}
+          source={duplicating}
+          onClose={() => setDuplicating(null)}
+          onCreated={(copy) => { setDuplicating(null); list.reload(); onOpen(copy); }}
+        />
+      ) : null}
+      {settingsFor ? (
+        <PageSettingsDialog
+          api={api}
+          pageId={settingsFor.id}
+          // Reloaded on EVERY close: any panel may have changed what the list shows (a title,
+          // a slug, a new translation), and one reload is cheaper than tracking which did.
+          onClose={() => { setSettingsFor(null); list.reload(); }}
+        />
+      ) : null}
+      {archiving ? (
+        <ArchivePage
+          api={api}
+          page={archiving}
+          onClose={() => setArchiving(null)}
+          onArchived={() => { setArchiving(null); list.reload(); }}
+        />
+      ) : null}
     </>
+  );
+}
+
+/** Duplicate a page (`duplicatePage`): the copy is a draft, shared blocks stay shared, and the
+ * server checks the slug. Title and slug start from the source so the common case is Enter.
+ * The error stays IN the dialog, next to the fields it is usually about (a taken slug). */
+function DuplicatePage({ api, source, onClose, onCreated }: { api: Api; source: Page; onClose: () => void; onCreated: (copy: Page) => void }) {
+  const { t } = useI18n();
+  const [title, setTitle] = useState(`${source.title}${t("pages.duplicate.titleSuffix")}`);
+  // From the source's slug, or from the suggested title when the source has none (a bare
+  // `-copy` would be a slug nobody meant).
+  const [slug, setSlug] = useState(() => (source.slug ? `${source.slug}-${t("pages.duplicate.slugSuffix")}` : slugify(`${source.title}${t("pages.duplicate.titleSuffix")}`)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async () => {
+    if (busy || !title.trim() || !slug.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      onCreated(await api.call<Page>("duplicatePage", { pageId: source.id, title: title.trim(), slug: slug.trim() }));
+    } catch (e) {
+      setError(errMsg(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal onClose={onClose} title={t("pages.duplicate.title")} description={t("pages.duplicate.description")}>
+      <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <Input label={t("createPage.titleLabel")} value={title} onChange={setTitle} isRequired isDisabled={busy} />
+        <Input label={t("createPage.slugLabel")} value={slug} onChange={setSlug} isRequired isDisabled={busy} />
+        {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
+        <div className="mt-2 flex justify-end gap-2">
+          <Button variant="ghost" onPress={onClose} isDisabled={busy}>{t("common.cancel")}</Button>
+          <Button type="submit" isDisabled={busy || !title.trim() || !slug.trim()}>{t("pages.duplicate.submit")}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Archive a page from the list (`archivePage`): off the site, filed as archived, reversible
+ * by publishing again. A dialog rather than `window.confirm`, so the outcome is said in words. */
+function ArchivePage({ api, page, onClose, onArchived }: { api: Api; page: Page; onClose: () => void; onArchived: () => void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.call("archivePage", { pageId: page.id });
+      onArchived();
+    } catch (e) {
+      setError(errMsg(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal onClose={onClose} title={t("pages.archive.title", { title: page.title || t("common.untitled") })} description={t("pages.archive.description")}>
+      {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
+      <div className="mt-2 flex justify-end gap-2">
+        <Button variant="ghost" onPress={onClose} isDisabled={busy}>{t("common.cancel")}</Button>
+        <Button variant="destructive" onPress={submit} isDisabled={busy}>{t("pages.archive.submit")}</Button>
+      </div>
+    </Modal>
   );
 }
 
@@ -478,6 +683,8 @@ function CreatePage({ api, type, onClose, onCreated }: {
         declaredNewItem(type ?? cts.find((c) => c.id === typeId) ?? (cts.length === 1 ? cts[0] : undefined)) ??
         rich(type ? t("createPage.titleInType", { type: type.name }) : t("createPage.title"), { dim: (s) => <Dim>{s}</Dim> })
       }
+      // The type's own sentence about what this entry is for, when it declared one.
+      description={declaredCreateDescription(type ?? cts.find((c) => c.id === typeId) ?? (cts.length === 1 ? cts[0] : undefined))}
     >
       {/* `m-auto`, not `mx-auto`: `size="full"` makes the dialog body a flex column, so auto
           margins on both axes centre the form IN the canvas. Pinned to the top it read as a
@@ -1013,7 +1220,6 @@ export function PageEditor({ api, page, blockTypes, tab, onTab, onBack, backLabe
   onChange: (p: Page) => void;
   registerGuard: (fn: (() => boolean) | null) => void;
 }) {
-  const { cms: { multilingual, siteFurniture, canEdit } } = useApp();
   const { t } = useI18n();
   // The detail crumb is the page's title. It was deliberately NOT published while the sticky
   // toolbar carried the title (that put it in the app bar 40px above where the toolbar already
@@ -1320,32 +1526,82 @@ export function PageEditor({ api, page, blockTypes, tab, onTab, onBack, backLabe
       </div>
 
       <aside className={`sticky ${BELOW_PAGE_TOOLBAR} ${INSPECTOR_MAX_H} overflow-auto rounded-panel border border-border bg-surface-card p-5`}>
-        {/* A real tab strip, not five ghost buttons that read as filter chips: the selected
-            one is underlined and Capitalised, so which panel you are in is visible without
-            comparing background tints. */}
-        <div className="-mt-1 mb-4 flex gap-1 border-b border-border">
-          {visibleTabs(multilingual, siteFurniture).map((name) => (
-            <button
-              key={name}
-              type="button"
-              className={`-mb-px border-b-2 px-2 pb-2 pt-1 text-sm ${tab === name ? "border-fg font-medium text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
-              onClick={() => onTab(name)}
-            >
-              {t(INSPECTOR_TAB_KEYS[name])}
-            </button>
-          ))}
-        </div>
-        {tab === "settings" ? <PageMeta api={api} page={page} onSaved={onChange} onError={setErr} /> : null}
-        {tab === "seo" ? <SeoPanel api={api} page={page} onError={setErr} /> : null}
-        {tab === "i18n" && multilingual ? <I18n api={api} page={page} onError={setErr} /> : null}
-        {tab === "terms" ? <PageTerms api={api} pageId={page.id} canEdit={canEdit} onError={setErr} /> : null}
-        {tab === "audit" ? <AuditLog api={api} pageId={page.id} onError={setErr} /> : null}
+        <PageSettingsTabs api={api} page={page} tab={tab} onTab={onTab} onSaved={onChange} onError={setErr} />
       </aside>
       </div>
     </div>
   );
 }
 
+
+/** A page's settings (basics, SEO, languages, tags, history) as a tab strip and the selected
+ * panel. ONE component in two places: the page editor's inspector and the settings dialog
+ * the page list opens from a row, so the two cannot drift. */
+function PageSettingsTabs({ api, page, tab, onTab, onSaved, onError }: {
+  api: Api;
+  page: Page;
+  tab: InspectorTab;
+  onTab: (tab: InspectorTab) => void;
+  onSaved: (page: Page) => void;
+  onError: (message: string) => void;
+}) {
+  const { cms: { multilingual, siteFurniture, canEdit } } = useApp();
+  const { t } = useI18n();
+  return (
+    <>
+      {/* A real tab strip, not five ghost buttons that read as filter chips: the selected
+          one is underlined and Capitalised, so which panel you are in is visible without
+          comparing background tints. */}
+      <div className="-mt-1 mb-4 flex gap-1 border-b border-border">
+        {visibleTabs(multilingual, siteFurniture).map((name) => (
+          <button
+            key={name}
+            type="button"
+            {...(tab === name ? { "aria-current": "true" as const } : {})}
+            className={`-mb-px border-b-2 px-2 pb-2 pt-1 text-sm ${tab === name ? "border-fg font-medium text-fg" : "border-transparent text-fg-muted hover:text-fg"}`}
+            onClick={() => onTab(name)}
+          >
+            {t(INSPECTOR_TAB_KEYS[name])}
+          </button>
+        ))}
+      </div>
+      {tab === "settings" ? <PageMeta api={api} page={page} onSaved={onSaved} onError={onError} /> : null}
+      {tab === "seo" ? <SeoPanel api={api} page={page} onError={onError} /> : null}
+      {tab === "i18n" && multilingual ? <I18n api={api} page={page} onError={onError} /> : null}
+      {tab === "terms" ? <PageTerms api={api} pageId={page.id} canEdit={canEdit} onError={onError} /> : null}
+      {tab === "audit" ? <AuditLog api={api} pageId={page.id} onError={onError} /> : null}
+    </>
+  );
+}
+
+/** A page's settings in a dialog, opened from the page list's row menu: the same panels as
+ * the editor's inspector, without opening the editor. The page is fetched wide by id (the list
+ * holds five columns). Errors stay in the dialog. */
+function PageSettingsDialog({ api, pageId, onClose }: { api: Api; pageId: string; onClose: () => void }) {
+  const { t } = useI18n();
+  const [page, setPage] = useState<Page | null>(null);
+  const [tab, setTab] = useState<InspectorTab>("settings");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.getPageById(pageId)
+      .then((p) => { if (live) { if (p) setPage(p); else setError(t("pages.settings.missing")); } })
+      .catch((e) => { if (live) setError(errMsg(e)); });
+    return () => { live = false; };
+  }, [api, pageId, t]);
+  return (
+    <Modal onClose={onClose} size="lg" title={page ? t("pages.settings.title", { title: page.title || t("common.untitled") }) : t("pageEditor.tab.settings")}>
+      {error ? <p role="alert" className="mb-3 text-small text-danger">{error}</p> : null}
+      {page ? (
+        // A stale error goes with the panel it came from (a tab change) or with a save that
+        // went through, so a fixed problem does not stay on screen.
+        <PageSettingsTabs api={api} page={page} tab={tab} onTab={(next) => { setError(""); setTab(next); }} onSaved={(p) => { setError(""); setPage(p); }} onError={setError} />
+      ) : !error ? (
+        <p className="text-fg-subtle">{t("common.loading")}</p>
+      ) : null}
+    </Modal>
+  );
+}
 
 /**
  * A gap between block cards, as a drop target while a block of the region is dragged. The
