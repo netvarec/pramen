@@ -6,97 +6,125 @@ Status: **proposed** (contracts only, no code yet)
 
 A site restyled its CMS admin by rewriting `@pramen/cms-editor`'s source at build time:
 about 130 text replacements across the editor, plus its own copies of slot components. Every
-editor release breaks the rewrites. Most of them are general fixes, which go into the editor
-directly (no contract needed). This document covers the rest: the places where a theme needs
-to put its own UI in and has no seam today, so the rewrite is the only way in.
+editor release breaks the rewrites. Most of them are general fixes that go into the editor
+directly and change no contract (listed at the end). This document covers the rest: places
+where a theme needs to put its own UI in and has no seam today.
 
 A slot is a promise kept for years, so the bar stays the one `build-editor.ts` states:
-evidence that the seam is wanted, and a contract narrow enough to keep. Every contract below
-is a TYPE in `slots.ts`, a leaf, and gets everything it needs from the running app as props.
+evidence that the seam is wanted, and a contract narrow enough to keep.
+
+## Rules every contract below follows
+
+- **A slot is a key in `EDITOR_SLOTS`**, its contract a type in `slots.ts`, and the editor's
+  default module is declared against that type. No optional exports: the build cannot check
+  which export a module has, and the default would not be type-checked against the contract.
+- **"No slot" is a default that exports `null`.** `mediaOverview`, `mediaUpload`,
+  `typeOverview` and `createMenu` default to a module exporting `null` (typed
+  `ComponentType<P> | null`), like `mediaSources` defaults to `[]`. The editor then behaves as
+  today.
+- **Labels are functions** (`label(): string`), evaluated at render, so they follow the
+  editor's language. A string at module level is evaluated before the locale is set.
+- **What a caller may not do is absent, not flagged.** An action the editor would not offer
+  (no `canEdit`, no `cms.mediaDownload`, no `cms.mediaTerms`) is missing from the props, so a
+  theme cannot render a button that always fails. Booleans beside always-present functions
+  invite exactly that.
+- **Errors.** An action rejects with a `SlotError` (`{ message: string; code?: string;
+  status?: number }`, the shape of the API client's error, declared in `slots.ts` because
+  `api.ts` is not a leaf), so a theme can tell 403, 409 and a network failure apart. When an
+  action rejects, the editor does NOT also show the error in its banner: the slot shows it.
+  Destructive actions do not ask: the slot confirms, the editor never adds a second prompt.
+- **One record type.** Slots receive the editor's own `Media` (`types.ts`, a leaf, exported
+  from `slots.ts`), corrected to match the server: `file.uploadedAt?: number` (epoch ms),
+  `file.filename?: string | null`, `alt?: string | null`.
 
 ## Decisions
 
-### X1 `mediaDetail` v2: the whole file detail
+### X1 `mediaFile`: the whole file detail
 
-Today the slot (`MediaDetailFrame`) gets finished pieces (`preview`, `details`, `actions`), so
-a theme can rearrange them but not build its own form. The site replaced the whole component.
+Today `mediaDetail` (`MediaDetailFrame`) gets finished pieces (`preview`, `details`,
+`actions`): a theme can rearrange them, not build its own form.
 
-New optional export **`MediaDetail`** from the same slot module. When the module exports it,
-the editor renders it instead of composing `MediaDetailFrame`; the frame contract stays one
-more minor version, then goes.
+New slot key **`mediaFile`**, export `MediaFile`. Its default module is today's
+`MediaDetail` moved out of `components.tsx`, declared against `MediaFileProps`, and it keeps
+composing `MediaDetailFrame` from the `mediaDetail` slot. So a theme that only rearranges
+keeps the frame slot, and one that needs its own form replaces `mediaFile`. Setting BOTH is a
+build error (the frame would be dead code). The frame slot stays; nothing is deprecated.
+`@pramen/cms-theme-gs` keeps its frame.
 
 ```ts
-export interface MediaRecord {
-  id: string;
-  file: { key: string; filename?: string; contentType?: string; size?: number; uploadedAt?: string };
-  alt: string | null;
-  createdAt?: string;
-}
-export interface MediaDetailProps {
-  media: MediaRecord;
-  /** Resolved URL of the bytes (`/media/<key>` through the API base). */
+export interface MediaFileProps {
+  media: Media;
+  /** Resolved URL of the bytes. */
   url: string;
-  /** Vocabularies that apply to media, and their terms by vocabulary slug. Empty when the
-   * server has no media terms (`cms.mediaTerms`). */
-  taxa: { id: string; slug: string; label: string }[];
-  terms: Record<string, { id: string; label: string }[]>;
-  canEdit: boolean;
-  canDownload: boolean;
-  /** Each action calls the server and THROWS with the server's message on a refusal, so the
-   * theme shows it where it wants. The editor keeps its list in step on success. */
-  saveAlt(alt: string | null): Promise<MediaRecord>;
-  loadTerms(): Promise<string[]>;
-  setTerms(termIds: string[]): Promise<void>;
-  download(): Promise<void>;
-  remove(): Promise<void>;
+  /** Media vocabularies and their terms. Present only with `cms.mediaTerms`. */
+  tags?: { taxa: { id: string; slug: string; label: string }[]; terms: Record<string, { id: string; label: string }[]>; load(): Promise<string[]>; set?(termIds: string[]): Promise<void> };
+  /** Present only for a caller who may author (`cms.canEdit`). */
+  saveAlt?(alt: string | null): Promise<Media>;
+  /** Moves the file to the TRASH (restorable), not `purgeMedia`. Does not ask. On success the
+   * editor closes the detail, so the component unmounts during its own `await`. */
+  trash?(): Promise<void>;
+  /** Present only when the server signs downloads (`cms.mediaDownload`). */
+  download?(): Promise<void>;
   close(): void;
 }
 ```
 
-### X2 `mediaOverview`: content before a kind is chosen, and how kinds are picked
+### X2 `mediaOverview`: content before a kind is chosen, kinds as tabs
 
 The site shows a library overview (counts and recent files per kind) as the first tab, with
 the kinds as tabs instead of chips.
 
 - Runtime config `mediaKinds: "chips" | "tabs"` (shell, like `hideControls`), default
   `"chips"`. `"tabs"` renders podoba `SectionTabs` in the same place.
-- New optional slot **`mediaOverview`**, export `MediaOverview`. When present, the kind control
-  gets a first entry (its label from the slot's `overviewLabel` export) that is the default
-  view; choosing a kind or searching shows the grid as today.
+- **View state is in the URL** (`?view=overview|all|<kind>`), so a reload and the way back
+  from a file keep it. Overview and "All" are separate views.
+- `hideControls: ["mediaFilters"]` hides the kind control in both shapes, and with it the
+  overview entry: the screen is the plain grid, as today.
+- New slot **`mediaOverview`**, export `MediaOverview` (default `null`). When present it is the
+  first entry of the kind control and the default view.
+- **Counts come from the server**, never from paging `listMedia` (capped at 200): new
+  handlers `countMedia({ kind? })` and `countPages({ contentType?, status? })`, viewer-gated,
+  declared as `cms.counts`. Without it the overview gets no `count`.
 
 ```ts
 export interface MediaOverviewProps {
-  api: EditorApi;
-  /** Files of one kind (or all), newest first, as the grid's tiles. Paged by the editor. */
-  load(kind: MediaKind | null, limit: number): Promise<MediaTile[]>;
-  /** Switch the screen to one kind's grid. */
+  /** Newest files of one kind (or all): a short strip, not a page. */
+  recent(kind: MediaKind | null, limit: number): Promise<Media[]>;
+  count?(kind: MediaKind | null): Promise<number>;
+  url(media: Media): string;
   onKind(kind: MediaKind | null): void;
-  /** Open one file's detail (X1). */
   onOpen(mediaId: string): void;
-  /** Bumped after an upload, an import or a delete, so the overview reloads. */
+  /** Bumped after an upload, an import, a trash or a restore. */
   revision: number;
 }
 ```
 
+(`overviewLabel: () => string` is the module's second export, read by the kind control.)
+
 ### X3 `mediaUpload`: confirm and queue
 
-Today Upload sends the chosen files straight away. The site confirms first and shows a queue
-with retry. New optional slot **`mediaUpload`**, export `MediaUpload`; absent, the editor
-uploads as today.
+New slot **`mediaUpload`**, export `MediaUpload` (default `null`: the editor uploads at once,
+as today). It is used wherever the editor uploads: the Media screen and the media field's
+picker. The slot OWNS its surface (dialog, sheet, inline), like a source with `frame: "own"`;
+the editor mounts it while open and unmounts it on `onClose`. It is never opened for a caller
+without `canEdit`.
 
 ```ts
 export interface MediaUploadProps {
+  /** May be empty (opened from the create menu): the slot lets the user pick files. */
   files: File[];
-  /** Sign, PUT, create: the editor's own sequence. Throws with the server's message
-   * (`errMsg`), never swallows it. Safe to call again for a file that failed. */
-  upload(file: File): Promise<MediaRecord>;
-  /** Close the dialog. The editor reloads the library if anything was uploaded. */
+  /** Upload one file. Idempotent per `File` object: a retry after the bytes landed reuses the
+   * signed ref and only registers it again; a retry after registration returns the same row.
+   * A rejection does NOT mean nothing was stored. */
+  upload(file: File, opts?: { signal?: AbortSignal; onProgress?(sent: number, total: number): void }): Promise<Media>;
+  /** Close. The editor reloads the library whether or not every file succeeded. */
   onClose(): void;
-  canEdit: boolean;
 }
 ```
 
-No "category" input: the server has nowhere to store one, and the site drops the step.
+Server change for the idempotency: `createMedia` with a key that already has a row returns
+that row (`{ ...row, existing: true }`) instead of a 400, still only under the tenant's media
+prefix. No "category" input: the server has nowhere to store one, and the site drops the step.
 
 ### X4 `MediaSource.frame`
 
@@ -104,47 +132,86 @@ No "category" input: the server has nowhere to store one, and the site drops the
 interface MediaSource { /* … */ frame?: "editor" | "own" }
 ```
 
-`"editor"` (default) keeps the editor's `Dialog` around the source on the Media screen;
-`"own"` renders the source's `Browser` alone, for a source that brings its own surface.
+Applies in `"library"` mode only (in the field picker a source is always a tab). `"editor"`
+(default) keeps the editor's `Dialog` around it; `"own"` renders `Browser` alone, and the
+source then owns closing too (Esc included) and must call `onCancel`.
 
 ### X5 Sections under a content type's list
 
-The site puts tabs under Pages: Overview, the status tabs, and Navigation (an admin page).
+The site puts tabs under Pages: an overview, the status tabs, and Navigation (an admin page).
 
-- **Status tabs** are built in (editor work, not a slot), on `cms.pagesByStatus`.
-- **An admin page as a section of a type** is DECLARED where admin pages are declared, on
-  the server: `adminPage(slug, { …, section: { contentType: "page", label } })`.
-  `listAdminPages` returns `section`; the editor renders that page as a tab of the type's
-  screen (`/types/:slug?section=<adminPage slug>`), inside the type's nav entry, and leaves it
-  out of the main nav. Declared in app code, so no runtime config names a slug.
-- **Overview** is an optional slot **`typeOverview`**, export `TypeOverview`, first tab when
-  present: `{ api: EditorApi; contentType: ContentType; onStatus(status: PageStatus | null): void; href; navigate }`.
+- **Status tabs** are built in, on `cms.pagesByStatus`.
+- **An admin page as a section** is declared where admin pages are, on the server:
+  `adminPage(slug, { …, section: { contentType: "page" } })`, and the same on `adminPanel()`.
+  The tab uses the page's own `label`. `validateAdminPages` checks that `section` names exactly
+  one parent key, so a later `section: { collection }` is an addition.
+- **It leaves the main nav only while its parent renders.** The parent screen
+  `/types/:slug` exists only on a deployment split by type and not under `hidePages`, and a
+  type can be deleted; in every other case the page stays in the nav as today.
+- **One canonical URL**: `/types/:slug?section=<adminPage slug>`. `/apps/:slug` of a page
+  shown as a section redirects there, so bookmarks, `extraNav` and the lit nav entry agree.
+- **Order**: overview (if any), status tabs, then sections by their `navOrder`.
+- **Overview**: slot **`typeOverview`**, export `TypeOverview` (default `null`).
+
+```ts
+export interface TypeOverviewProps {
+  contentType: ContentType;
+  count?(status: PageStatus | null): Promise<number>; // with cms.counts
+  onStatus(status: PageStatus | null): void;
+  href: (page: EditorPage, params?: Record<string, string>) => string;
+  navigate: (page: EditorPage, params?: Record<string, string>) => void;
+  revision: number;
+}
+```
 
 ### X6 The nav lights the open page's type
 
-No contract. The page screen publishes its content type the way screens already publish the
-breadcrumb, and the layout lights `type:<slug>` on a deployment split by type.
+The page screen publishes its content type the way screens publish the breadcrumb, and on a
+deployment split by type the layout lights `type:<slug>` while a page is open. This changes
+what `NavContext.active` holds on `/pages/:id` (was `""`), which `transformNav` reads: it goes
+into the `NavHooks` docs and the changelog.
 
-### X7 `createMenu` and create intents
+### X7 Create intents and `createMenu`
 
-**Intents** (general editor API, also fixes intents not reaching panels): `href(page, params,
-{ intent: "create" })` adds `?intent=create`. The editor acts on it itself: a type's list opens
-New page, Users opens Invite, a collection goes to its `new` route. A panel or Block Kit page
-receives it from the panel runtime as `intent: string | null` plus `clearIntent()`, re-delivered
-on a same-screen navigation through the router (no `history.replaceState`, no window event).
-An admin page declares what it accepts: `adminPage(slug, { …, intents: { create: { label } } })`.
+**Intents** are a general editor API. `href(page, params, { intent: "create" })` adds
+`?intent=create`.
 
-**`createMenu`** slot, export `CreateMenu`; absent, no menu. The editor computes the
-destinations so a theme does not re-derive roles and capabilities:
+- Built-in screens act on it and then CLEAR it with a router `replace` that keeps the other
+  params, so a reload or Back does not reopen the dialog: a type's list opens New page, Users
+  opens Invite, a collection goes to `new`, Media opens the upload (X3, empty `files`) for
+  `intent=upload` and a source for `intent=source:<id>`.
+- An admin page or panel declares what it accepts: `adminPage(slug, { …, intents: { create:
+  { label, roles? } } })`, same on `adminPanel()`. `listAdminPages` returns the intents already
+  filtered for the caller: opening a page is not the right to create in it. An undeclared
+  intent is dropped, never delivered.
+- Delivery is `{ name: string; seq: number }`, so the same intent twice (the create menu used
+  on a screen that already had it) is two deliveries. Block Kit: `page_load` carries
+  `intent?` (and the editor's mirror of `AdminPageInteraction`). Panels: the panel runtime
+  passes `intent?` and `clearIntent?`, both optional, and a panel must work without them,
+  because adding props does not bump `PANEL_RUNTIME_CONTRACT`.
+- No `history.replaceState`, no `window` events: those are invisible to the router, the
+  unsaved-changes guard and a panel that mounts after the event fired.
+
+**`createMenu`**: slot, export `CreateMenu` (default `null`: no menu). The editor computes
+the destinations, so a theme does not re-derive roles and capabilities, and renders it ONCE at
+layout level as a modal or sheet (there is no anchor; a popover at a button is not part of the
+contract).
 
 ```ts
-export type CreateDestination =
-  | { kind: "page"; contentType: ContentType; href: string; go(): void }
-  | { kind: "collection"; collection: CollectionMeta; href: string; go(): void }
-  | { kind: "adminPage"; page: AdminPageMeta; label: string; href: string; go(): void }
-  | { kind: "invite"; href: string; go(): void }
-  | { kind: "upload"; go(): void }
-  | { kind: "source"; source: MediaSource; go(): void };
+export interface CreateDestination {
+  /** Stable, e.g. "type:page", "collection:lectures", "app:events:create", "invite",
+   * "upload", "source:dam". */
+  id: string;
+  /** The group it belongs to. More kinds may appear in later releases; render an unknown one
+   * by its `label`. */
+  kind: "page" | "collection" | "adminPage" | "invite" | "upload" | "source" | (string & {});
+  /** Already translated ("New article"). */
+  label(): string;
+  href: string;
+  /** Navigate through the unsaved-changes guard; returns whether it went (false when the
+   * reader chose to stay), like `AccountMenuRow.onSelect`. */
+  go(): boolean;
+}
 export interface CreateMenuProps {
   destinations: CreateDestination[];
   isOpen: boolean;
@@ -152,20 +219,29 @@ export interface CreateMenuProps {
 }
 ```
 
-`PageHeaderProps` and `HomeScreenProps` gain `openCreateMenu?: () => void` (absent when no
-`createMenu` slot is installed), so a header or home screen can open it.
+`PageHeaderProps` and `HomeScreenProps` gain `openCreateMenu?: () => void`, absent when
+`createMenu` is `null`.
 
 ## Not slots
 
-E1–E12 (dialogs on Podoba surfaces, real `<a href>` nav, scroll to top, status tabs, row
-menu with Duplicate/Archive, page settings as a dialog, upload pending state) are general
-editor improvements and change no contract. Texts a theme adds live in the theme's own catalog.
+General editor improvements that change no contract, made directly in the editor: the "new
+page" and "invite" dialogs on podoba's dialog surface (Enter submits, the error stays in the
+dialog, no double submit); per-type copy in the create dialog; podoba date, checkbox and select
+controls in forms; real `<a href>` nav entries; scroll to top on a new screen; a topbar without
+the detail crumb (`topbar: { crumb: false }`); the page list's title link, status badge and row
+menu (open, settings, duplicate, archive); page settings as a dialog reachable from the list;
+the upload button's pending state; reloading a filtered library after an edit. Texts a theme
+adds live in the theme's own catalog.
 
 ## Rejected
 
+- **An optional `MediaDetail` export in the `mediaDetail` slot**: the default could not be
+  type-checked against it, a misspelt export would silently fall back to the frame, and
+  importing a missing named export is a build error in Bun's bundler.
 - **Slotting whole screens** (the media screen, the page list): the screens hold the paging,
-  filtering and guards that every deployment needs, and a theme copying them is the drift this
+  filtering and guards every deployment needs, and a theme copying them is the drift this
   replaces.
-- **`window` events for intents** (what the site does today): invisible to the router, the unsaved
-  changes guard and a panel that mounts after the event fired.
+- **Counting by paging `listMedia`/`listPages`**: capped lists, and a theme calling internal
+  handlers through `api.call` is the drift this replaces.
+- **`window` events for intents**: see X7.
 - **Section membership in runtime config by slug**: a renamed admin page silently drops out.
