@@ -38,7 +38,16 @@ async function setup() {
       fields: ["id", "typeId", "title", "slug", "status", "locale", "fields", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData", "version"],
     }),
   ];
-  const acl = compileAcl([role("anonymous", pol.public), role("editor", pol.editor), role("reviewer", pol.editor), role("narrow", narrowPages)]);
+  // `perRow`: `metaTitle` readable, but only on the page with slug `other` (a second,
+  // row-restricted policy merged with one that admits every row without it). The column
+  // passes the engine's selectability check and is stripped on every other row.
+  const pageColsWithout = ["id", "typeId", "title", "slug", "status", "locale", "fields", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData", "version"];
+  const perRowPages = [
+    ...pol.editor.filter((p) => !(p.entity === "cms_pages" && p.action === "read")),
+    policy("perrow:pages:read", "cms_pages", "read", { where: { deletedAt: { isNull: true } }, fields: pageColsWithout }),
+    policy("perrow:other:read", "cms_pages", "read", { where: { slug: "other", deletedAt: { isNull: true } }, fields: [...pageColsWithout, "metaTitle"] }),
+  ];
+  const acl = compileAcl([role("anonymous", pol.public), role("editor", pol.editor), role("reviewer", pol.editor), role("narrow", narrowPages), role("perRow", perRowPages)]);
   const mk = (identity: any, wrap: (db: Db) => unknown = (db) => db) => ({
     db: wrap(new Db(driver, { acl, identity, schema } as never, schema)),
     env: {},
@@ -173,6 +182,19 @@ describe("duplicatePage", () => {
     const before = await count("cms_pages");
     const narrow = mk({ userId: "n", roles: ["narrow"] });
     await expect(handlers.duplicatePage!.run(narrow, { pageId: src.id, title: "Copy", slug: "copy" })).rejects.toThrow(expect.objectContaining({ status: 403 }));
+    expect(await count("cms_pages")).toBe(before);
+  });
+
+  // …and a column readable only on OTHER rows (a per-row grant) is a 403 too: it passes the
+  // engine's `select` check, is stripped on this row, and must not be copied as null.
+  test("a column readable only through a per-row grant on other pages is a 403 as well", async () => {
+    const { mk, call, ed, handlers, src, ct, count } = await setup();
+    await call("createPage", ed, { typeId: ct.id, title: "Other", slug: "other" });
+    const before = await count("cms_pages");
+    const perRow = mk({ userId: "p", roles: ["perRow"] });
+    // The engine admits the `select` (metaTitle IS readable, on `other`), so the refusal must
+    // come from the per-row presence check, named in its message.
+    await expect(handlers.duplicatePage!.run(perRow, { pageId: src.id, title: "Copy", slug: "copy" })).rejects.toThrow(expect.objectContaining({ status: 403, message: expect.stringMatching(/cms_pages column .* cannot be copied whole/) }));
     expect(await count("cms_pages")).toBe(before);
   });
 

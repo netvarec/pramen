@@ -4945,8 +4945,9 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
      *   shorter copy. The editor treats the copy exactly as it treats the source.
      *
      * Read through the caller's ACL with EXPLICIT column lists: a trashed or unreadable
-     * source is a 404, a column the caller may not read is a 403 (not a null copied into the
-     * new page), and a placement whose block the caller cannot read is a 409, never a
+     * source is a 404, a column the caller may not read on any row it copies (including one
+     * readable only on OTHER rows, through a per-row grant) is a 403, not a null copied into
+     * the new page, and a placement whose block the caller cannot read is a 409, never a
      * silently shorter copy. Every read and check runs before the first write. On the D1
      * store a mutation is not one transaction (each statement commits alone), so a write
      * failure there deletes what this call already created before the error propagates; on
@@ -4954,37 +4955,48 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
     duplicatePage: mutation(async (ctx, input: { pageId: string; title: string; slug: string }) => {
       const db = cdb(ctx);
       // Explicit `select`s throughout: under a field-restricted read grant an unnamed column
-      // is simply absent, and `?? null` would copy it as empty. Named, it is a 403.
-      const rows = await db.find({
-        from: "cms_pages",
-        where: { id: input.pageId },
-        limit: 1,
-        select: ["id", "typeId", "locale", "fields", "metaTitle", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData"],
-      });
+      // is simply absent, and `?? null` would copy it as empty. Named, a column no row in
+      // scope may read is a 403 from the engine. That is not enough on its own: a column
+      // readable only PER ROW (merged policies, a cell `when`, a `fieldsFn`) passes that
+      // check and is then stripped from the rows where it is not readable. So every row
+      // read below must also CARRY each selected key (a readable NULL is present as null).
+      const whole = (table: string, select: readonly string[], list: readonly Record<string, unknown>[]) => {
+        for (const row of list) {
+          for (const k of select) {
+            if (!(k in row)) throw new Forbidden(`a ${table} column on the source page is not readable, so it cannot be copied whole`);
+          }
+        }
+        return list;
+      };
+      const pageCols = ["id", "typeId", "locale", "fields", "metaTitle", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData"] as const;
+      const rows = whole("cms_pages", pageCols, await db.find({ from: "cms_pages", where: { id: input.pageId }, limit: 1, select: [...pageCols] }));
       const src = rows[0];
       if (!src) throw notFound("page");
       const locale = String(src.locale ?? defaultLocale);
       assertSlugAllowed(input.slug);
       await assertSlugFree(db, input.slug, locale);
 
-      const placements = await db.find({
+      const placementCols = ["id", "blockId", "region", "position", "isShared", "overrides"] as const;
+      const placements = whole("cms_page_blocks", placementCols, await db.find({
         from: "cms_page_blocks",
         where: { pageId: String(src.id) },
         orderBy: { column: "position" },
-        select: ["id", "blockId", "region", "position", "isShared", "overrides"],
-      });
+        select: [...placementCols],
+      }));
       const blockIds = [...new Set(placements.map((p) => String(p.blockId)))];
       // In chunks: each id is a bound parameter, and D1 allows about 100 per statement.
       const blockById = new Map<string, Record<string, unknown>>();
       for (let i = 0; i < blockIds.length; i += 50) {
         const chunk = blockIds.slice(i, i + 50);
-        const found = await db.find({ from: "cms_blocks", where: { id: { in: chunk } }, select: ["id", "typeId", "title", "fields", "isReusable"] });
+        const blockCols = ["id", "typeId", "title", "fields", "isReusable"] as const;
+        const found = whole("cms_blocks", blockCols, await db.find({ from: "cms_blocks", where: { id: { in: chunk } }, select: [...blockCols] }));
         for (const b of found) blockById.set(String(b.id), b);
       }
       for (const id of blockIds) {
         if (!blockById.has(id)) throw new Conflict("a block on the source page could not be read, so it cannot be copied whole");
       }
-      const terms = await db.find({ from: "cms_page_terms", where: { pageId: String(src.id) }, select: ["id", "termId"] });
+      const termCols = ["id", "termId"] as const;
+      const terms = whole("cms_page_terms", termCols, await db.find({ from: "cms_page_terms", where: { pageId: String(src.id) }, select: [...termCols] }));
 
       const created: { table: string; id: string }[] = [];
       const insert = async (table: string, row: Record<string, unknown>) => {
