@@ -950,7 +950,7 @@ export const cmsSchema = {
       // also pre-check so the caller gets a clean 409 before hitting the constraint; the index
       // also speeds slug lookups.
       slug: indexed(notNull(t.text())),
-      status: defaultTo(t.text(), "draft"), // draft | published | archived
+      status: defaultTo(t.text(), "draft"), // one of PAGE_STATUSES
       locale: defaultTo(t.text(), "en"),
       // Links a page to its translations: all locales of one logical page share this id.
       // Auto-minted for a standalone page; a translation is created with the source's id.
@@ -3176,6 +3176,17 @@ export const PAGE_LIST_LIMIT = 100;
  * whole table in one full-row response. */
 export const PAGE_LIST_MAX_LIMIT = 500;
 
+/** Every workflow status a page can hold (`cms_pages.status`). `rejected` is the easy one
+ * to forget: `reject` sends a page there from `review`, and it is not `draft`, so a set of
+ * list tabs that leaves it out has a page that shows in none of them. */
+export const PAGE_STATUSES = ["draft", "review", "rejected", "published", "archived"] as const;
+export type PageStatus = (typeof PAGE_STATUSES)[number];
+
+/** The most statuses one `listPages({ status: [...] })` may name, after de-duplication.
+ * There are five; the cap is what keeps a long list a clean 400 rather than a D1 500 once
+ * each entry is bound as its own parameter (D1 allows about 100 per statement). */
+export const PAGE_STATUS_FILTER_MAX = 16;
+
 export interface CmsHandlerOpts {
   /** Roles permitted to call the editor mutations (also enforced by the ACL). Default
    * `["editor", "admin"]`. */
@@ -4626,7 +4637,8 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
      * `status` narrows by workflow status, for the same reason as `contentType`: a status tab
      * filtering a capped list client-side loses every match past the cap, and scanning the
      * whole list page by page to avoid that costs one round trip per page. One status or a
-     * list of them (a "drafts" tab may want `["draft", "review"]`). Like an unknown slug, an
+     * list of them (`PAGE_STATUSES`; a "drafts" tab may want `["draft", "review",
+     * "rejected"]`), de-duplicated, at most `PAGE_STATUS_FILTER_MAX`. Like an unknown slug, an
      * unknown status or an EMPTY list matches nothing, never everything. Trashed pages stay
      * out either way: the read scope hides them before this filter applies.
      *
@@ -4673,6 +4685,10 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
           if (o.status === undefined || o.status === null) delete out.status;
           else if (typeof o.status !== "string" && !(Array.isArray(o.status) && o.status.every((s) => typeof s === "string"))) {
             throw new BadRequest("status must be a string or an array of strings");
+          } else if (Array.isArray(o.status)) {
+            const unique = [...new Set(o.status as string[])];
+            if (unique.length > PAGE_STATUS_FILTER_MAX) throw new BadRequest(`status may name at most ${PAGE_STATUS_FILTER_MAX} values`);
+            out.status = unique;
           }
           for (const k of ["limit", "offset"] as const) {
             if (o[k] === undefined || o[k] === null) { delete out[k]; continue; }

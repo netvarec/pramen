@@ -17,7 +17,7 @@ import { compileAcl } from "../packages/server/src/runtime/acl";
 import { Db } from "../packages/server/src/runtime/db";
 import { migrate } from "../packages/server/src/runtime/migrate";
 import { bunSqliteDriver } from "./sqlite-driver";
-import { cmsSchema, cmsPolicies, createCmsHandlers } from "../packages/cms/src/index";
+import { cmsSchema, cmsPolicies, createCmsHandlers, PAGE_STATUSES, PAGE_STATUS_FILTER_MAX } from "../packages/cms/src/index";
 
 type H = { run: (c: unknown, i: unknown) => Promise<any>; auth?: unknown; input?: (raw: unknown) => unknown };
 const EDITOR = { userId: "ed", roles: ["editor"] };
@@ -51,6 +51,9 @@ async function setup() {
   const draft = await mkPage(page.id, "draft");
   const review = await mkPage(page.id, "review");
   await call("submitForReview", ed, { pageId: review.id });
+  const rejected = await mkPage(page.id, "rejected");
+  await call("submitForReview", ed, { pageId: rejected.id });
+  await call("reject", rev, { pageId: rejected.id });
   const published = await mkPage(page.id, "published");
   await call("publishPage", rev, { pageId: published.id });
   const archived = await mkPage(page.id, "archived");
@@ -60,9 +63,15 @@ async function setup() {
   await call("deletePage", ed, { pageId: trashed.id });
   const news = await mkPage(article.id, "news");
   await call("publishPage", rev, { pageId: news.id });
+  // `createdAt` has millisecond resolution and the fixture is built faster than that, so pin
+  // the creation order (oldest first, as created) to make "newest first" deterministic.
+  const created = [draft, review, rejected, published, archived, trashed, news];
+  for (const [i, p] of created.entries()) {
+    await driver.exec("UPDATE cms_pages SET createdAt = ? WHERE id = ?", [new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(), p.id]);
+  }
 
   const list = async (input: Record<string, unknown>) => ((await call("listPages", ed, input)) as { slug: string }[]).map((p) => p.slug).sort();
-  return { list, call, ed, ids: { draft, review, published, archived, trashed, news } };
+  return { list, call, ed, ids: { draft, review, rejected, published, archived, trashed, news } };
 }
 
 describe("listPages({ status })", () => {
@@ -72,11 +81,19 @@ describe("listPages({ status })", () => {
     expect(await list({ status: "draft" })).toEqual(["draft"]);
     expect(await list({ status: "archived" })).toEqual(["archived"]);
     expect(await list({ status: "review" })).toEqual(["review"]);
+    expect(await list({ status: "rejected" })).toEqual(["rejected"]);
   });
 
   test("a list of statuses matches any of them", async () => {
     const { list } = await setup();
-    expect(await list({ status: ["draft", "review"] })).toEqual(["draft", "review"]);
+    expect(await list({ status: ["draft", "review", "rejected"] })).toEqual(["draft", "rejected", "review"]);
+  });
+
+  // Every status a page can reach is in the exported list, so tabs built from it cover all
+  // of them: together they list exactly what the unfiltered list does.
+  test("PAGE_STATUSES covers every status a page in the fixture reached", async () => {
+    const { list } = await setup();
+    expect(await list({ status: [...PAGE_STATUSES] })).toEqual(await list({}));
   });
 
   test("combines with contentType", async () => {
@@ -96,7 +113,7 @@ describe("listPages({ status })", () => {
 
   test("absent or null is unfiltered, the behaviour every existing caller has", async () => {
     const { list } = await setup();
-    const all = ["archived", "draft", "news", "published", "review"];
+    const all = ["archived", "draft", "news", "published", "rejected", "review"];
     expect(await list({})).toEqual(all);
     expect(await list({ status: null })).toEqual(all);
   });
@@ -126,5 +143,16 @@ describe("listPages({ status })", () => {
     expect(parse({ status: "draft" })).toEqual({ status: "draft" });
     expect(parse({ status: ["draft", "review"] })).toEqual({ status: ["draft", "review"] });
     expect(parse({ status: null })).toEqual({});
+  });
+
+  // Each entry is bound as its own SQL parameter, and D1 allows about 100 per statement, so
+  // an unbounded list was a 500 on D1. De-duplicated first, then capped as a 400.
+  test("a status list is de-duplicated and capped", () => {
+    const parse = (createCmsHandlers() as unknown as Record<string, H>).listPages!.input!;
+    expect(parse({ status: ["draft", "draft", "review"] })).toEqual({ status: ["draft", "review"] });
+    expect(parse({ status: Array(200).fill("draft") })).toEqual({ status: ["draft"] });
+    const many = Array.from({ length: PAGE_STATUS_FILTER_MAX + 1 }, (_, i) => `s${i}`);
+    expect(() => parse({ status: many })).toThrow(expect.objectContaining({ status: 400 }));
+    expect(parse({ status: many.slice(0, PAGE_STATUS_FILTER_MAX) })).toEqual({ status: many.slice(0, PAGE_STATUS_FILTER_MAX) });
   });
 });
