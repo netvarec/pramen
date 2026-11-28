@@ -338,7 +338,7 @@ const PAGE_LIST_SIZE = 50;
  * a count that is really the server's cap. */
 export function PageList({ api, type, onOpen, onError }: { api: Api; type?: ContentType; onOpen: (p: Page) => void; onError: (s: string) => void }) {
   // From the SERVER (listCmsCapabilities), not a local flag. See `CmsCapabilities`.
-  const { cms: { multilingual, canEdit }, contentTypes } = useApp();
+  const { cms: { multilingual, canEdit }, cmsReady, contentTypes } = useApp();
   const { t } = useI18n();
   // Whose words the list uses: its own type's, or on the pooled list the ONE type there is.
   // A single-type deployment lists its pages pooled at `/`, and it is exactly the deployment
@@ -348,7 +348,9 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   const [creating, setCreating] = useState(false);
   // `?intent=create` (a create menu, a dashboard link) opens New page on arrival, for an
   // author only: a reviewer's create would 403 after filling the form in.
-  useIntent(["create"], () => setCreating(true), canEdit);
+  // "pending" until the capability probe answers: `canEdit` defaults to true (fail open), and a
+  // reviewer's cold load must not open the dialog on that default.
+  useIntent(["create"], () => setCreating(true), cmsReady ? canEdit : "pending");
   const contentType = type?.slug;
 
   // A new `contentType` is a new query, so the list resets (rows cleared, not kept): buzola

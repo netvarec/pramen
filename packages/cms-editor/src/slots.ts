@@ -79,7 +79,8 @@ export interface HrefOptions {
    * on `"create"`: a content type's list (or the pooled page list) opens New page, a
    * collection opens a new row, Users opens Invite, each only for a caller allowed to. The
    * screen clears it from the URL as it acts, so a reload does not repeat it. A screen drops
-   * an intent it does not accept.
+   * an intent it does not accept. On any other screen (the home dashboard, Media) the parameter
+   * is inert and stays in the URL.
    */
   intent?: string;
 }
