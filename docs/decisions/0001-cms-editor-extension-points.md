@@ -173,6 +173,12 @@ export interface TypeOverviewProps {
 }
 ```
 
+As implemented (#120): `onStatus` takes the editor's status TABS (`PageStatusFilter`:
+`"published" | "drafts" | "archived"`), which is what the list filters by, and the props carry
+`statuses` (empty without `cms.pagesByStatus`) and `href` with `HrefOptions`. `count` waits for
+`countPages` and `cms.counts` (X2) and `revision` for an overview that writes; both are
+optional additions, so adding them later does not break a theme.
+
 ### X6 The nav lights the open page's type
 
 The page screen publishes its content type the way screens publish the breadcrumb, and on a
