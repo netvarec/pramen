@@ -12,7 +12,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { defineSchema } from "../packages/server/src/sdk/schema";
-import { role } from "../packages/server/src/sdk/acl";
+import { policy, role } from "../packages/server/src/sdk/acl";
 import { authorizeHandler } from "../packages/server/src/sdk/handlers";
 import { compileAcl } from "../packages/server/src/runtime/acl";
 import { Db } from "../packages/server/src/runtime/db";
@@ -29,7 +29,16 @@ async function setup() {
   const driver = bunSqliteDriver(new Database(":memory:"));
   await migrate(driver, schema);
   const pol = cmsPolicies();
-  const acl = compileAcl([role("anonymous", pol.public), role("editor", pol.editor), role("reviewer", pol.editor)]);
+  // `narrow`: an editor whose cms_pages read grant leaves out `metaTitle` (a deployment with
+  // field-restricted read policies). Everything else as `editor`.
+  const narrowPages = [
+    ...pol.editor.filter((p) => !(p.entity === "cms_pages" && p.action === "read")),
+    policy("narrow:pages:read", "cms_pages", "read", {
+      where: { deletedAt: { isNull: true } },
+      fields: ["id", "typeId", "title", "slug", "status", "locale", "fields", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData", "version"],
+    }),
+  ];
+  const acl = compileAcl([role("anonymous", pol.public), role("editor", pol.editor), role("reviewer", pol.editor), role("narrow", narrowPages)]);
   const mk = (identity: any, wrap: (db: Db) => unknown = (db) => db) => ({
     db: wrap(new Db(driver, { acl, identity, schema } as never, schema)),
     env: {},
@@ -75,7 +84,7 @@ async function setup() {
   await call("setPageTerms", ed, { pageId: src.id, termIds: [term.id] });
   await call("publishPage", rev, { pageId: src.id });
 
-  return { mk, call, ed, rev, count, src, own1, own2, shared, term };
+  return { mk, call, handlers, ed, rev, count, src, own1, own2, shared, term, ct };
 }
 
 const placementsOf = async (call: any, ctx: any, pageId: string) =>
@@ -130,6 +139,41 @@ describe("duplicatePage", () => {
     for (const slug of ["original", "copy"]) {
       expect((await call("getPage", ed, { slug, preview: true })).regions.aside[0].fields.body).toBe("edited once");
     }
+  });
+
+  // The other branch of "shared": a SHARED placement of a block that was never marked
+  // reusable (`placeBlock` of an ordinary block). The placement decides, so it stays shared.
+  test("a shared placement of a non-reusable block also stays shared", async () => {
+    const { call, ed, src, own1 } = await setup();
+    await call("placeBlock", ed, { pageId: src.id, blockId: own1.block.id, region: "aside" });
+    const copy = await call("duplicatePage", ed, { pageId: src.id, title: "Copy", slug: "copy" });
+    const aside = (await placementsOf(call, ed, copy.id)).filter((p) => p.region === "aside");
+    const own1OnCopy = aside.filter((p) => p.blockId === own1.block.id);
+    expect(own1OnCopy).toHaveLength(1);
+    expect(own1OnCopy[0]!.isShared).toBe(true);
+    // …while its ordinary placement in `main` became an independent copy.
+    expect((await placementsOf(call, ed, copy.id)).filter((p) => p.region === "main" && p.blockId === own1.block.id)).toHaveLength(0);
+  });
+
+  test("a source in another locale is copied into that locale, and the slug is checked there", async () => {
+    const { call, ed, ct } = await setup();
+    const cs = await call("createPage", ed, { typeId: ct.id, title: "Česky", slug: "cesky", locale: "cs" });
+    await call("createPage", ed, { typeId: ct.id, title: "Taken", slug: "taken", locale: "cs" });
+    // `copy` is free in `cs` even though `en` could hold it; `taken` is not.
+    await call("createPage", ed, { typeId: ct.id, title: "English copy", slug: "copy", locale: "en" });
+    const copy = await call("duplicatePage", ed, { pageId: cs.id, title: "Kopie", slug: "copy" });
+    expect(copy.locale).toBe("cs");
+    await expect(call("duplicatePage", ed, { pageId: cs.id, title: "Kopie", slug: "taken" })).rejects.toThrow(/already exists|slug/);
+  });
+
+  // Under a field-restricted read grant a column the caller cannot read must not be copied
+  // as an empty value: the explicit `select` turns it into a 403 before anything is written.
+  test("a source column the caller may not read is a 403, not a null copied into the new page", async () => {
+    const { mk, handlers, src, count } = await setup();
+    const before = await count("cms_pages");
+    const narrow = mk({ userId: "n", roles: ["narrow"] });
+    await expect(handlers.duplicatePage!.run(narrow, { pageId: src.id, title: "Copy", slug: "copy" })).rejects.toThrow(expect.objectContaining({ status: 403 }));
+    expect(await count("cms_pages")).toBe(before);
   });
 
   test("any other block is an independent copy: editing it never touches the source", async () => {
@@ -199,5 +243,41 @@ describe("duplicatePage", () => {
     }));
     await expect(call("duplicatePage", failing, { pageId: src.id, title: "Copy", slug: "copy" })).rejects.toThrow(/injected failure/);
     expect({ pages: await count("cms_pages"), blocks: await count("cms_blocks"), placements: await count("cms_page_blocks"), terms: await count("cms_page_terms") }).toEqual(before);
+  });
+
+  // …and when the cleanup itself fails (typically the same transient store error), the
+  // ORIGINAL error still propagates and what was left behind is logged by table and id.
+  test("a failed cleanup keeps the original error and logs what it could not remove", async () => {
+    const { mk, call, src } = await setup();
+    const failing = mk(EDITOR, (db) => new Proxy(db, {
+      get(target, prop, recv) {
+        if (prop === "insert") {
+          return (table: string, row: unknown) => {
+            if (table === "cms_page_terms") throw new Error("injected failure");
+            return target.insert(table as never, row as never);
+          };
+        }
+        if (prop === "exec") {
+          return (sql: string, ...params: unknown[]) => {
+            if (sql.startsWith("DELETE")) throw new Error("cleanup down");
+            return target.exec(sql, ...(params as never[]));
+          };
+        }
+        const v = Reflect.get(target, prop, recv);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }));
+    const logged: string[] = [];
+    const orig = console.error;
+    console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+    try {
+      await expect(call("duplicatePage", failing, { pageId: src.id, title: "Copy", slug: "copy" })).rejects.toThrow(/injected failure/);
+    } finally {
+      console.error = orig;
+    }
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(`duplicatePage of page ${src.id}`);
+    expect(logged[0]).toMatch(/cms_pages:[0-9a-f-]{36}/);
+    expect(logged[0]).toMatch(/cms_page_blocks:[0-9a-f-]{36}/);
   });
 });

@@ -4937,34 +4937,54 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
      *   (media as ids), so editing the copy never touches the source.
      * - NOT the content type's default blocks: the copy mirrors the source, it is not a new
      *   page of that type.
+     * - The source's placements even where its content type has since NARROWED a region's
+     *   allowed block types (deliberately no `assertRegionAllows` here, unlike `addBlock` and
+     *   the default blocks of `createPage`). The source renders those blocks today, and a
+     *   copy is expected to look like it; refusing would make such a page impossible to
+     *   duplicate until someone edits the source, and dropping them would be a silently
+     *   shorter copy. The editor treats the copy exactly as it treats the source.
      *
-     * Read through the caller's ACL: a trashed or unreadable source is a 404, and a
-     * placement whose block the caller cannot read is a 409, never a silently shorter copy.
-     * Every read and check runs before the first write. On the D1 store a mutation is not
-     * one transaction (each statement commits alone), so a write failure there deletes what
-     * this call already created before the error propagates; on the DO the rollback does
-     * that anyway. */
+     * Read through the caller's ACL with EXPLICIT column lists: a trashed or unreadable
+     * source is a 404, a column the caller may not read is a 403 (not a null copied into the
+     * new page), and a placement whose block the caller cannot read is a 409, never a
+     * silently shorter copy. Every read and check runs before the first write. On the D1
+     * store a mutation is not one transaction (each statement commits alone), so a write
+     * failure there deletes what this call already created before the error propagates; on
+     * the DO the rollback does that anyway. */
     duplicatePage: mutation(async (ctx, input: { pageId: string; title: string; slug: string }) => {
       const db = cdb(ctx);
-      const rows = await db.find({ from: "cms_pages", where: { id: input.pageId }, limit: 1 });
+      // Explicit `select`s throughout: under a field-restricted read grant an unnamed column
+      // is simply absent, and `?? null` would copy it as empty. Named, it is a 403.
+      const rows = await db.find({
+        from: "cms_pages",
+        where: { id: input.pageId },
+        limit: 1,
+        select: ["id", "typeId", "locale", "fields", "metaTitle", "metaDescription", "robots", "ogTitle", "ogDescription", "ogImage", "structuredData"],
+      });
       const src = rows[0];
       if (!src) throw notFound("page");
       const locale = String(src.locale ?? defaultLocale);
       assertSlugAllowed(input.slug);
       await assertSlugFree(db, input.slug, locale);
 
-      const placements = await db.find({ from: "cms_page_blocks", where: { pageId: String(src.id) }, orderBy: { column: "position" } });
+      const placements = await db.find({
+        from: "cms_page_blocks",
+        where: { pageId: String(src.id) },
+        orderBy: { column: "position" },
+        select: ["id", "blockId", "region", "position", "isShared", "overrides"],
+      });
       const blockIds = [...new Set(placements.map((p) => String(p.blockId)))];
       // In chunks: each id is a bound parameter, and D1 allows about 100 per statement.
       const blockById = new Map<string, Record<string, unknown>>();
       for (let i = 0; i < blockIds.length; i += 50) {
         const chunk = blockIds.slice(i, i + 50);
-        for (const b of await db.find({ from: "cms_blocks", where: { id: { in: chunk } } })) blockById.set(String(b.id), b);
+        const found = await db.find({ from: "cms_blocks", where: { id: { in: chunk } }, select: ["id", "typeId", "title", "fields", "isReusable"] });
+        for (const b of found) blockById.set(String(b.id), b);
       }
       for (const id of blockIds) {
         if (!blockById.has(id)) throw new Conflict("a block on the source page could not be read, so it cannot be copied whole");
       }
-      const terms = await db.find({ from: "cms_page_terms", where: { pageId: String(src.id) } });
+      const terms = await db.find({ from: "cms_page_terms", where: { pageId: String(src.id) }, select: ["id", "termId"] });
 
       const created: { table: string; id: string }[] = [];
       const insert = async (table: string, row: Record<string, unknown>) => {
@@ -5008,9 +5028,14 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
         return copy;
       } catch (e) {
         // D1 only in effect (see above): undo in reverse, children before the page. A failed
-        // undo must not mask the error that caused it.
+        // undo must not mask the error that caused it, but it must not vanish either: what
+        // could not be removed is logged by table and id, so the leftover can be found.
+        const leftover: string[] = [];
         for (const c of created.reverse()) {
-          try { await db.exec(`DELETE FROM ${c.table} WHERE id = ?`, c.id); } catch { /* keep the original error */ }
+          try { await db.exec(`DELETE FROM ${c.table} WHERE id = ?`, c.id); } catch { leftover.push(`${c.table}:${c.id}`); }
+        }
+        if (leftover.length) {
+          console.error(`@pramen/cms: duplicatePage of page ${String(src.id)} failed and its cleanup could not remove: ${leftover.join(", ")}`);
         }
         throw e;
       }
