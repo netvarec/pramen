@@ -474,7 +474,8 @@ function CreatePage({ api, type, onClose, onCreated }: {
       {/* `m-auto`, not `mx-auto`: `size="full"` makes the dialog body a flex column, so auto
           margins on both axes centre the form IN the canvas. Pinned to the top it read as a
           small form that had lost its modal. */}
-      <form className="m-auto flex w-full max-w-[560px] flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+      {/* `noValidate`: the server validates (and says why in the editor's language); see InviteUser. */}
+      <form noValidate className="m-auto flex w-full max-w-[560px] flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <div className={`w-full flex-col gap-2 ${type ? "hidden" : "flex"}`}>
           <span className="text-sm font-medium text-fg">{t("createPage.contentType")}</span>
           {/* Visible cards, not a dropdown: the type is an easy-to-miss choice, and picking the
@@ -2698,10 +2699,12 @@ function InviteUser({ api, onClose, onInvited }: { api: Api; onClose: () => void
       description={t("invite.description")}
     >
       {/* A real form, so Enter in either field submits. */}
-      <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void invite(); }}>
-        {/* Read-only while sending (see CreatePage). `validationBehavior="aria"`: native
-            validation of `type="email"` would show the BROWSER's message in the browser's
-            language; the server checks the address and its message is the editor's. */}
+      {/* `noValidate`: without it the browser's constraint validation still runs on submit for
+          `type="email"`, and React Aria suppresses its bubble, so "foo" would silently not
+          send. The server checks the address and its refusal shows here, in the editor's
+          language. `validationBehavior="aria"` keeps the browser's own message out of the field. */}
+      <form noValidate className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void invite(); }}>
+        {/* Read-only while sending (see CreatePage). */}
         <Input label={t("invite.email")} type="email" autoFocus isRequired validationBehavior="aria" isReadOnly={busy} value={email} onChange={setEmail} placeholder={t("invite.emailPlaceholder")} />
         <Input label={t("invite.roles")} isReadOnly={busy} value={roles} onChange={setRoles} placeholder="editor" />
         {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
