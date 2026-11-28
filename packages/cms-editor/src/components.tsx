@@ -328,16 +328,6 @@ export function Notice({ children, action }: { children: ReactNode; action?: Rea
  * `COLLECTION_PAGE_SIZE` below. */
 const PAGE_LIST_SIZE = 50;
 
-/** The page list, loading its own rows. `type` scopes it to one content type: the fetch asks
- * the SERVER for that type (narrowing a capped list here would drop the tail of every type),
- * the heading is the type's name, and the create modal opens on that type instead of asking
- * again. Omitted ⇒ the pooled list over every type, which is what a single-type deployment
- * should keep seeing, byte for byte, including the wording.
- *
- * It owns the fetching (like `CollectionList`) rather than taking rows as a prop, because
- * the two things that go wrong when a route owns them both go wrong invisibly: rows left
- * standing from the previous type while the heading has already flipped to the new one, and
- * a count that is really the server's cap. */
 /**
  * The status tabs over a page list, each the set of statuses it shows.
  *
@@ -380,6 +370,16 @@ export function pageRowActionIds(page: Pick<Page, "status">, canEdit: boolean, p
   ];
 }
 
+/** The page list, loading its own rows. `type` scopes it to one content type: the fetch asks
+ * the SERVER for that type (narrowing a capped list here would drop the tail of every type),
+ * the heading is the type's name, and the create modal opens on that type instead of asking
+ * again. Omitted ⇒ the pooled list over every type, which is what a single-type deployment
+ * should keep seeing, byte for byte, including the wording.
+ *
+ * It owns the fetching (like `CollectionList`) rather than taking rows as a prop, because
+ * the two things that go wrong when a route owns them both go wrong invisibly: rows left
+ * standing from the previous type while the heading has already flipped to the new one, and
+ * a count that is really the server's cap. */
 export function PageList({ api, type, onOpen, onError }: { api: Api; type?: ContentType; onOpen: (p: Page) => void; onError: (s: string) => void }) {
   // From the SERVER (listCmsCapabilities), not a local flag. See `CmsCapabilities`.
   const { cms: { multilingual, pagesByStatus, pageDuplication, canEdit }, cmsReady, contentTypes } = useApp();
@@ -388,13 +388,15 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   const { pathname } = useRoute();
   // The tab is in the URL, so a reload and the way back from a page keep it. Ignored on a
   // server that cannot filter by status, where the tabs are not drawn at all.
-  const tab = pagesByStatus ? pageStatusTab(useSearchParams<Record<string, string | string[]>>().status) : "all";
+  // The hook is called on EVERY render: `pagesByStatus` starts false and turns true when the
+  // capability call answers, which can be after this list mounted, and a hook that appears
+  // mid-life breaks React's hook order.
+  const search = useSearchParams<Record<string, string | string[]>>();
+  const tab = pagesByStatus ? pageStatusTab(search.status) : "all";
   const setTab = (next: PageStatusTab) => router.navigate(next === "all" ? pathname : `${pathname}?status=${next}`, { replace: true });
   const [duplicating, setDuplicating] = useState<Page | null>(null);
   const [archiving, setArchiving] = useState<Page | null>(null);
   const [settingsFor, setSettingsFor] = useState<Page | null>(null);
-  // A title or slug saved in the dialog changes the row: reload when it closes, not per save.
-  const [settingsChanged, setSettingsChanged] = useState(false);
   // Whose words the list uses: its own type's, or on the pooled list the ONE type there is.
   // A single-type deployment lists its pages pooled at `/`, and it is exactly the deployment
   // that would otherwise never see the labels it declared.
@@ -432,8 +434,17 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
   const count = listSummary(list.phase, pages.length, { empty: t("common.noneYet"), forms: pageCountForms(wording) }, list.hasMore);
   // No client-side sorting: the rows are one server page of a longer list, and sorting what
   // happens to be loaded would present a partial order as the whole one.
-  // The title is a real link (middle-click, "open in new tab"); its plain click is the row's.
+  // The title is a real link (middle-click, "open in new tab"), and the way to open a page.
   const pageHref = (p: Page) => router.buildPagePath("page", { pageId: p.id });
+  // One row menu for both ways in: the "⋯" trigger and the context menu (right-click, long
+  // press, Shift+F10).
+  const rowMenu = (p: Page): { id: string; label: string; destructive?: boolean; onSelect: () => void }[] =>
+    pageRowActionIds(p, canEdit, pageDuplication).map((id) => ({
+      id,
+      label: t(`pages.action.${id}`),
+      ...(id === "archive" ? { destructive: true } : {}),
+      onSelect: () => (id === "open" ? onOpen(p) : id === "settings" ? setSettingsFor(p) : id === "duplicate" ? setDuplicating(p) : setArchiving(p)),
+    }));
   const pageColumns: TableColumn<Page>[] = [
     {
       key: "title",
@@ -449,6 +460,20 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
     { key: "slug", header: t("table.slug"), render: (p) => <span className="text-fg-muted">/{p.slug}</span> },
     ...(multilingual ? [{ key: "locale", header: t("table.language"), render: (p: Page) => <span className="text-fg-subtle">{p.locale}</span> }] : []),
     { key: "status", header: t("table.status"), render: (p) => <Pill status={p.status}>{statusLabel(p.status)}</Pill> },
+    {
+      key: "actions",
+      header: <span className="sr-only">{t("pages.rowActions")}</span>,
+      render: (p) => (
+        <DropdownMenuTrigger>
+          <Button variant="ghost" size="sm" aria-label={t("pages.rowActionsFor", { title: p.title || t("common.untitled") })} className="px-2">⋯</Button>
+          <DropdownMenu aria-label={t("pages.rowActions")} onAction={(key) => rowMenu(p).find((x) => x.id === key)?.onSelect()}>
+            {rowMenu(p).map((x) => (
+              <DropdownMenuItem key={x.id} id={x.id} {...(x.destructive ? { className: "text-danger" } : {})}>{x.label}</DropdownMenuItem>
+            ))}
+          </DropdownMenu>
+        </DropdownMenuTrigger>
+      ),
+    },
   ];
   return (
     <>
@@ -471,18 +496,14 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
               data={pages}
               getRowKey={(p) => p.id}
               getRowProps={(p) => ({ "aria-label": rowLabel(p.title || t("common.untitled"), `/${p.slug}`, multilingual ? p.locale : null, statusLabel(p.status)) })}
-              onRowClick={onOpen}
+              // No `onRowClick`: the row is not a button. The title link opens the page (and
+              // middle-clicks), the "⋯" trigger in the last column opens the row menu, and
+              // the same menu is on right-click, long press and Shift+F10. A link inside a
+              // row-button would be a nested control and a second Tab stop doing the same thing.
               rowActionsLabel={t("pages.rowActions")}
               rowActions={(p) => [
-                {
-                  id: "page",
-                  items: pageRowActionIds(p, canEdit, pageDuplication)
-                    .filter((id) => id !== "archive")
-                    .map((id) => ({ id, label: t(`pages.action.${id}`), onSelect: () => (id === "open" ? onOpen(p) : id === "settings" ? setSettingsFor(p) : setDuplicating(p)) })),
-                },
-                ...(pageRowActionIds(p, canEdit, pageDuplication).includes("archive")
-                  ? [{ id: "retire", items: [{ id: "archive", label: t("pages.action.archive"), destructive: true, onSelect: () => setArchiving(p) }] }]
-                  : []),
+                { id: "page", items: rowMenu(p).filter((x) => !x.destructive) },
+                ...(rowMenu(p).some((x) => x.destructive) ? [{ id: "retire", items: rowMenu(p).filter((x) => x.destructive) }] : []),
               ]}
               aria-label={type?.name ?? t("pages.lead")}
             />
@@ -516,8 +537,9 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
         <PageSettingsDialog
           api={api}
           pageId={settingsFor.id}
-          onChanged={() => setSettingsChanged(true)}
-          onClose={() => { setSettingsFor(null); if (settingsChanged) { setSettingsChanged(false); list.reload(); } }}
+          // Reloaded on EVERY close: any panel may have changed what the list shows (a title,
+          // a slug, a new translation), and one reload is cheaper than tracking which did.
+          onClose={() => { setSettingsFor(null); list.reload(); }}
         />
       ) : null}
       {archiving ? (
@@ -538,7 +560,9 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
 function DuplicatePage({ api, source, onClose, onCreated }: { api: Api; source: Page; onClose: () => void; onCreated: (copy: Page) => void }) {
   const { t } = useI18n();
   const [title, setTitle] = useState(`${source.title}${t("pages.duplicate.titleSuffix")}`);
-  const [slug, setSlug] = useState(`${source.slug}-${t("pages.duplicate.slugSuffix")}`);
+  // From the source's slug, or from the suggested title when the source has none (a bare
+  // `-copy` would be a slug nobody meant).
+  const [slug, setSlug] = useState(() => (source.slug ? `${source.slug}-${t("pages.duplicate.slugSuffix")}` : slugify(`${source.title}${t("pages.duplicate.titleSuffix")}`)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async () => {
@@ -1508,12 +1532,6 @@ export function PageEditor({ api, page, blockTypes, tab, onTab, onBack, backLabe
 }
 
 
-/**
- * A gap between block cards, as a drop target while a block of the region is dragged. The
- * marker is a line IN the gap, where the block will land; a ring around a card could not say
- * whether that was above it or below. Zero-height above the first card, so the canvas does
- * not shift when a drag starts; the line overhangs it instead.
- */
 /** A page's settings (basics, SEO, languages, tags, history) as a tab strip and the selected
  * panel. ONE component in two places: the page editor's inspector and the settings dialog
  * the page list opens from a row, so the two cannot drift. */
@@ -1557,7 +1575,7 @@ function PageSettingsTabs({ api, page, tab, onTab, onSaved, onError }: {
 /** A page's settings in a dialog, opened from the page list's row menu: the same panels as
  * the editor's inspector, without opening the editor. The page is fetched wide by id (the list
  * holds five columns). Errors stay in the dialog. */
-function PageSettingsDialog({ api, pageId, onClose, onChanged }: { api: Api; pageId: string; onClose: () => void; onChanged: () => void }) {
+function PageSettingsDialog({ api, pageId, onClose }: { api: Api; pageId: string; onClose: () => void }) {
   const { t } = useI18n();
   const [page, setPage] = useState<Page | null>(null);
   const [tab, setTab] = useState<InspectorTab>("settings");
@@ -1573,7 +1591,9 @@ function PageSettingsDialog({ api, pageId, onClose, onChanged }: { api: Api; pag
     <Modal onClose={onClose} size="lg" title={page ? t("pages.settings.title", { title: page.title || t("common.untitled") }) : t("pageEditor.tab.settings")}>
       {error ? <p role="alert" className="mb-3 text-small text-danger">{error}</p> : null}
       {page ? (
-        <PageSettingsTabs api={api} page={page} tab={tab} onTab={setTab} onSaved={(p) => { setPage(p); onChanged(); }} onError={setError} />
+        // A stale error goes with the panel it came from (a tab change) or with a save that
+        // went through, so a fixed problem does not stay on screen.
+        <PageSettingsTabs api={api} page={page} tab={tab} onTab={(next) => { setError(""); setTab(next); }} onSaved={(p) => { setError(""); setPage(p); }} onError={setError} />
       ) : !error ? (
         <p className="text-fg-subtle">{t("common.loading")}</p>
       ) : null}
@@ -1581,6 +1601,12 @@ function PageSettingsDialog({ api, pageId, onClose, onChanged }: { api: Api; pag
   );
 }
 
+/**
+ * A gap between block cards, as a drop target while a block of the region is dragged. The
+ * marker is a line IN the gap, where the block will land; a ring around a card could not say
+ * whether that was above it or below. Zero-height above the first card, so the canvas does
+ * not shift when a drag starts; the line overhangs it instead.
+ */
 function DropGap({ dragActive, marked, onOver, onDrop, children }: {
   dragActive: boolean;
   marked: boolean;
