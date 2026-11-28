@@ -403,12 +403,17 @@ export function PageList({ api, type, onOpen, onError }: { api: Api; type?: Cont
           </div>
         ) : null}
       </div>
-      {creating ? <CreatePage api={api} type={type} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); list.reload(); }} onError={onError} /> : null}
+      {creating ? <CreatePage api={api} type={type} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); list.reload(); }} /> : null}
     </>
   );
 }
 
-function CreatePage({ api, type, onClose, onCreated, onError }: { api: Api; type?: ContentType; onClose: () => void; onCreated: () => void; onError: (s: string) => void }) {
+function CreatePage({ api, type, onClose, onCreated }: {
+  api: Api;
+  type?: ContentType;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
   // The app context already holds this list: a second fetch per modal open is a second
   // cache of one list in one tree, with its own error policy.
   const { contentTypes } = useApp();
@@ -430,13 +435,20 @@ function CreatePage({ api, type, onClose, onCreated, onError }: { api: Api; type
     const list = contentTypes ?? [];
     setTypeId((cur) => (cur && list.some((c) => c.id === cur) ? cur : list[0]?.id ?? ""));
   }, [type, contentTypes]);
+  // The error belongs to this form (a taken slug, usually), so it stays in the dialog beside
+  // the fields instead of going to the page banner behind the overlay.
+  const [error, setError] = useState("");
   const create = async () => {
+    // Enter and the button both land here; a second one while the first is in flight would
+    // file the page twice.
+    if (busy || !typeId || !title.trim()) return;
     setBusy(true);
+    setError("");
     try {
-      await api.call("createPage", { typeId, title, slug: slug || slugify(title) });
+      await api.call("createPage", { typeId, title: title.trim(), slug: slug.trim() || slugify(title) });
       onCreated();
     } catch (e) {
-      onError(errMsg(e));
+      setError(errMsg(e));
     } finally {
       setBusy(false);
     }
@@ -462,7 +474,8 @@ function CreatePage({ api, type, onClose, onCreated, onError }: { api: Api; type
       {/* `m-auto`, not `mx-auto`: `size="full"` makes the dialog body a flex column, so auto
           margins on both axes centre the form IN the canvas. Pinned to the top it read as a
           small form that had lost its modal. */}
-      <div className="m-auto flex w-full max-w-[560px] flex-col gap-4">
+      {/* `noValidate`: the server validates (and says why in the editor's language); see InviteUser. */}
+      <form noValidate className="m-auto flex w-full max-w-[560px] flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <div className={`w-full flex-col gap-2 ${type ? "hidden" : "flex"}`}>
           <span className="text-sm font-medium text-fg">{t("createPage.contentType")}</span>
           {/* Visible cards, not a dropdown: the type is an easy-to-miss choice, and picking the
@@ -488,13 +501,20 @@ function CreatePage({ api, type, onClose, onCreated, onError }: { api: Api; type
             ))}
           </div>
         </div>
-        <Input label={t("createPage.titleLabel")} value={title} onChange={setTitle} />
-        <Input label={t("createPage.slugLabel")} value={slug} onChange={setSlug} placeholder={slugify(title)} />
+        {/* Read-only, not disabled, while sending: a disabled control cannot hold focus, so the
+            field Enter was pressed in would drop focus to <body>, and after an error the reader
+            would no longer be at the field to correct. The `busy` guard stops a second submit. */}
+        <Input label={t("createPage.titleLabel")} autoFocus isRequired validationBehavior="aria" isReadOnly={busy} value={title} onChange={setTitle} />
+        <Input label={t("createPage.slugLabel")} isReadOnly={busy} value={slug} onChange={setSlug} placeholder={slugify(title)} />
+        {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
         <div className="mt-2 flex justify-end gap-2">
+          {/* Left enabled: ✕, Esc and an outside click close the dialog anyway, so closing while
+              it sends is the reader's choice, and the result then lands in the list's reload. */}
           <Button variant="ghost" onPress={onClose}>{t("createPage.cancel")}</Button>
-          <Button onPress={create} isDisabled={busy || !typeId || !title}>{t("common.create")}</Button>
+          {/* `isPending`, not disabled, for the same focus reason; it also announces the wait. */}
+          <Button type="submit" isPending={busy} isDisabled={!typeId || !title.trim()}>{t("common.create")}</Button>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }
@@ -2610,7 +2630,7 @@ export function UsersView({ api, me, onError }: { api: Api; me: Me | null; onErr
           </div>
         ) : null}
       </div>
-      {inviting ? <InviteUser api={api} onClose={() => setInviting(false)} onInvited={() => { setInviting(false); refresh(); }} onError={onError} /> : null}
+      {inviting ? <InviteUser api={api} onClose={() => setInviting(false)} onInvited={() => { setInviting(false); refresh(); }} /> : null}
     </>
   );
 }
@@ -2649,19 +2669,25 @@ function RolesInput({ value, disabled, onSave }: { value: string[]; disabled: bo
   );
 }
 
-function InviteUser({ api, onClose, onInvited, onError }: { api: Api; onClose: () => void; onInvited: () => void; onError: (s: string) => void }) {
+function InviteUser({ api, onClose, onInvited }: { api: Api; onClose: () => void; onInvited: () => void }) {
   const { t } = useI18n();
   const [email, setEmail] = useState("");
   const [roles, setRoles] = useState("editor");
   const [busy, setBusy] = useState(false);
+  // The error belongs to THIS form (a taken address, a bad role), so it is shown in the dialog
+  // beside the fields it is about, not in the page banner behind the overlay.
+  const [error, setError] = useState("");
   const invite = async () => {
+    // A second Enter or click while the first request is in flight would invite twice.
+    if (busy || !email.trim()) return;
     setBusy(true);
+    setError("");
     try {
       const rs = roles.split(",").map((s) => s.trim()).filter(Boolean);
-      await api.call("inviteUser", { email, roles: rs });
+      await api.call("inviteUser", { email: email.trim(), roles: rs });
       onInvited();
     } catch (e) {
-      onError(errMsg(e));
+      setError(errMsg(e));
     } finally {
       setBusy(false);
     }
@@ -2672,14 +2698,21 @@ function InviteUser({ api, onClose, onInvited, onError }: { api: Api; onClose: (
       title={rich(t("invite.title"), { dim: (s) => <Dim>{s}</Dim> })}
       description={t("invite.description")}
     >
-      <div className="flex flex-col gap-4">
-        <Input label={t("invite.email")} type="email" autoFocus value={email} onChange={setEmail} placeholder={t("invite.emailPlaceholder")} />
-        <Input label={t("invite.roles")} value={roles} onChange={setRoles} placeholder="editor" />
+      {/* A real form, so Enter in either field submits. */}
+      {/* `noValidate`: without it the browser's constraint validation still runs on submit for
+          `type="email"`, and React Aria suppresses its bubble, so "foo" would silently not
+          send. The server checks the address and its refusal shows here, in the editor's
+          language. `validationBehavior="aria"` keeps the browser's own message out of the field. */}
+      <form noValidate className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void invite(); }}>
+        {/* Read-only while sending (see CreatePage). */}
+        <Input label={t("invite.email")} type="email" autoFocus isRequired validationBehavior="aria" isReadOnly={busy} value={email} onChange={setEmail} placeholder={t("invite.emailPlaceholder")} />
+        <Input label={t("invite.roles")} isReadOnly={busy} value={roles} onChange={setRoles} placeholder="editor" />
+        {error ? <p role="alert" className="text-small text-danger">{error}</p> : null}
         <div className="mt-2 flex justify-end gap-2">
           <Button variant="ghost" onPress={onClose}>{t("common.cancel")}</Button>
-          <Button onPress={invite} isDisabled={busy || !email}>{busy ? t("invite.sending") : t("invite.send")}</Button>
+          <Button type="submit" isPending={busy} isDisabled={!email.trim()}>{busy ? t("invite.sending") : t("invite.send")}</Button>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }
