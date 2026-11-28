@@ -36,7 +36,8 @@ import type { HomeLanding, MediaSource, MediaTile } from "./slots";
 import { useApp, type Me } from "./app-context";
 import { isRichTextDoc, richTextToPlainText } from "./rich-text";
 import { flattenTerms } from "./furniture";
-import { searchWithSection, sectionFromTabKey, sectionTabKey } from "./type-sections";
+import { sectionFromTabKey, sectionTabKey, typeTabTarget } from "./type-sections";
+import type { PageStatusFilter } from "./slots";
 import type { AccountCapabilities, AdminPageMeta, AssembledPage, AuditEntry, BlockType, CmsCapabilities, CollectionMeta, ContentType, FieldDefinition, FieldValue, FieldValues, Media, MediaKind, MediaSort, Page, RegionDefinition, RenderedBlock, RpcInput, Taxonomy, Term } from "./types";
 import { MEDIA_KIND_KEYS, MEDIA_KINDS, MEDIA_SORT_KEYS, MEDIA_SORTS } from "./types";
 
@@ -355,7 +356,7 @@ export const PAGE_STATUS_TABS = [
   { key: "published", statuses: ["published"] },
   { key: "drafts", statuses: ["draft", "review", "rejected"] },
   { key: "archived", statuses: ["archived"] },
-] as const satisfies readonly { key: string; statuses: readonly string[] | null }[];
+] as const satisfies readonly { key: PageStatusFilter | "all"; statuses: readonly string[] | null }[];
 export type PageStatusTab = (typeof PAGE_STATUS_TABS)[number]["key"];
 
 /** The tab a `?status=` value names; anything else (absent, stale, typed by hand) is "all". */
@@ -387,24 +388,12 @@ export function TypeTabs({ active, sections, overview = false }: { active: strin
   const { pathname } = useRoute();
   if (!overview && !pagesByStatus && sections.length === 0) return null;
   const statusTabs = pagesByStatus ? PAGE_STATUS_TABS : PAGE_STATUS_TABS.filter((x) => x.key === "all");
-  // The overview (`slots.typeOverview`) and the sections are other SCREENS; the status tabs
-  // are filters of one. Moving between screens pushes a history entry, a filter change
-  // replaces it.
-  const onScreen = sectionFromTabKey(active) !== null || active === "overview";
+  // Where each tab goes and whether it pushes or replaces: `typeTabTarget`, pure and tested.
   const onChange = (key: string) => {
-    const section = sectionFromTabKey(key);
-    if (section !== null) {
-      const search = typeof window === "undefined" ? "" : window.location.search;
-      router.navigate(`${pathname}${searchWithSection(search, section)}`, { replace: sectionFromTabKey(active) !== null });
-      return;
-    }
-    if (key === "overview") {
-      router.navigate(pathname, { replace: false });
-      return;
-    }
-    const tab = pageStatusTab(key);
-    // With an overview, the bare address IS the overview, so "All" names itself.
-    router.navigate(tab === "all" && !overview ? pathname : `${pathname}?status=${tab}`, { replace: !onScreen });
+    const search = typeof window === "undefined" ? "" : window.location.search;
+    const status = sectionFromTabKey(key) !== null || key === "overview" ? key : pageStatusTab(key);
+    const to = typeTabTarget(status, active, { overview, search });
+    router.navigate(`${pathname}${to.search}`, { replace: to.replace });
   };
   return (
     <SectionTabs

@@ -9,22 +9,28 @@ import { TypeOverview } from "../type-overview";
 import { Button } from "@podoba/react";
 import { useEffect } from "react";
 import { useApp } from "../app-context";
-import { searchWithoutIntent } from "../intents";
+import { searchWithoutIntent, withIntent } from "../intents";
 import { WRAP } from "../chrome";
 import { ListHeader, Notice, PageList, pagesHidden, TypeTabs } from "../components";
 import { useI18n } from "../i18n";
-import { SECTION_PARAM, sectionsOf, sectionTabKey } from "../type-sections";
+import { overviewIntentTarget, SECTION_PARAM, sectionsOf, sectionTabKey } from "../type-sections";
 import { AdminScreen } from "./admin-page";
 
 export default createPage()
   .params({ slug: "string" })
   .route("/types/:slug")
   .render(function ContentTypeRoute({ params }) {
-    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages, adminPagesReady } = useApp();
+    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages, adminPagesReady, cms } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
     const { pathname } = useRoute();
     const search = useSearchParams<Record<string, string | string[]>>();
+    // See the overview branch below: an intent on the overview's bare address moves to the list.
+    // Built from `location`, so every other parameter keeps its place.
+    const intentAway = TypeOverview !== null && search.intent !== undefined && typeof window !== "undefined" ? overviewIntentTarget(window.location.search) : null;
+    useEffect(() => {
+      if (intentAway !== null) router.navigate(`${pathname}${intentAway}${typeof window === "undefined" ? "" : window.location.hash}`, { replace: true });
+    }, [intentAway, pathname]); // eslint-disable-line react-hooks/exhaustive-deps
     const sectionParam = typeof search[SECTION_PARAM] === "string" ? search[SECTION_PARAM] : null;
     // A `?section=` that names none of this type's sections (stale, renamed, not this caller's)
     // falls back to the list below, and the list accepts `create` too: a link that asked for a
@@ -83,6 +89,10 @@ export default createPage()
     // The overview (`slots.typeOverview`, X5) is the default view when the deployment has one:
     // the bare address, with no status and no section. "All" is then `?status=all`.
     if (TypeOverview !== null && search.status === undefined) {
+      // An intent (`?intent=create`) belongs to the list, which does not mount here: move it
+      // to `?status=all`, where the list delivers it and the overview cannot take back over.
+      if (intentAway !== null) return <Notice>{t("common.loading")}</Notice>;
+      const listPath = router.stripBasePath(router.buildPagePath("type", { slug: type.slug }));
       return (
         <>
           <ListHeader lead={type.name} em={t("pages.tab.overview")} />
@@ -91,8 +101,9 @@ export default createPage()
             <TypeOverview
               key={type.slug}
               contentType={type}
-              onStatus={(status) => router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: type.slug }))}?status=${status ?? "all"}`)}
-              href={(page, params) => router.buildPagePath(page as never, params as never)}
+              statuses={cms.pagesByStatus ? ["published", "drafts", "archived"] : []}
+              onStatus={(status) => router.navigate(`${listPath}?status=${status ?? "all"}`)}
+              href={(page, params, opts) => (opts?.intent ? withIntent(router.buildPagePath(page as never, params as never), opts.intent) : router.buildPagePath(page as never, params as never))}
               navigate={(page, params) => navigate(page as never, (params ? { params } : undefined) as never)}
             />
           </div>
