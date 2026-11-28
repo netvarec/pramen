@@ -385,9 +385,11 @@ export interface AssembledPage {
   contentHash?: string;
 }
 
+/** A media library row, as the server returns it. `file.filename` is `null` for rows stored
+ * without one (the media backfill writes that); `file.uploadedAt` is epoch milliseconds. */
 export interface Media {
   id: string;
-  file: { key: string; contentType?: string; filename?: string; size?: number; uploadedAt?: number };
+  file: { key: string; contentType?: string; filename?: string | null; size?: number; uploadedAt?: number };
   alt?: string | null;
   createdAt?: string;
 }

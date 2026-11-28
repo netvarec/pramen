@@ -21,6 +21,13 @@ there are no backward-compatibility guarantees yet.
   own surface; it then owns closing and calls `onCancel`. A throwing own-frame source shows its
   error in the editor's dialog. Default `"editor"`, unchanged. The field picker's tab is
   unchanged.
+- **`slots.mediaFile` (`@pramen/cms-editor`; docs/decisions/0001, X1).** One media file's whole
+  detail as a slot, handed the record and only the actions the caller may use (`saveAlt`,
+  `trash`, `download`, `tags`), each rejecting with a `SlotError`. Its default is the editor's
+  own detail, moved out of `components.tsx`, which composes the `mediaDetail` frame; setting both
+  slots is a build error. `@pramen/cms-theme-gs` keeps its frame, and steps it aside when a
+  project brings its own `mediaFile`. A reviewer-only session no longer sees Save and Delete on
+  a file. `Media.file.filename` is typed `string | null`, as the server stores it.
 
 ### Changed
 

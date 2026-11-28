@@ -55,6 +55,9 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  *   was tried and rejected for exactly those two reasons; see `home-screen.tsx`.)
  * - `detailHeader`: the way back plus the title, on every detail screen (`DetailHeaderProps`).
  * - `mediaDetail`: the dialog frame around one file (`MediaDetailFrameProps`).
+ * - `mediaFile`: one file's WHOLE detail, form included (`MediaFileProps`), handed the record
+ *   and only the actions this caller may use. Its default composes the `mediaDetail` frame, so
+ *   setting both is a build error (docs/decisions/0001, X1).
  * - `mediaGrid`: the library grid AND its empty state, one module exporting both
  *   (`MediaGridProps`, `MediaLibraryEmptyProps`).
  * - `nav`: not a component but an object of hooks over the nav (`NavHooks`): transform the
@@ -91,6 +94,8 @@ export const EDITOR_SLOTS = {
   detailHeader: { specifier: "./detail-header", from: "src" },
   /** The dialog frame around one media file. Export `MediaDetailFrame`. */
   mediaDetail: { specifier: "./media-detail", from: "src" },
+  /** One media file's whole detail, its form included. Export `MediaFile`. */
+  mediaFile: { specifier: "./media-file", from: "src" },
   /** The media library grid and its empty state. Export `MediaGrid` and `MediaLibraryEmpty`. */
   mediaGrid: { specifier: "./media-grid", from: "src" },
   /** Hooks over the nav and the account menu. Export `navHooks`. */
@@ -378,6 +383,12 @@ export async function buildEditor(opts: BuildEditorOptions): Promise<void> {
     if (typeof target !== "string" || !(await Bun.file(resolve(target)).exists())) {
       throw new Error(`@pramen/cms-editor: slot "${name}" points at ${JSON.stringify(target)}, which does not exist (relative paths resolve from the working directory, ${process.cwd()}).`);
     }
+  }
+  // `mediaFile` replaces the whole file detail, and it is the editor's default for that slot
+  // that composes the `mediaDetail` frame. With both replaced, the frame would never render:
+  // dead code the host believes is in use.
+  if (opts.slots?.mediaFile && opts.slots?.mediaDetail) {
+    throw new Error(`@pramen/cms-editor: slots "mediaFile" and "mediaDetail" are both set. "mediaFile" replaces the whole file detail, including the "mediaDetail" frame it would compose, so the frame would never render. Set one: "mediaDetail" to rearrange the editor's parts, "mediaFile" for your own form.`);
   }
   await mkdir(opts.outdir, { recursive: true });
   await styles(opts, dsRoot);

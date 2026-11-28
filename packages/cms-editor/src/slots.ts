@@ -22,10 +22,22 @@
 // account-menu item from the shell) has to be checked against something that exists at runtime.
 
 import type { ComponentType, ReactNode } from "react";
-import type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, JsonValue, RpcInput } from "./types";
+import type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, JsonValue, Media, RpcInput } from "./types";
 import type { NavGlyph, NavSection } from "./nav";
 
-export type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType } from "./types";
+export type { AdminPageMeta, CmsCapabilities, CollectionMeta, ContentType, Media } from "./types";
+
+/**
+ * What an action handed to a slot rejects with (docs/decisions/0001): the server's message,
+ * its machine code when it sent one, and the HTTP status, so a theme can tell a refusal (403),
+ * a conflict (409) and a network failure (no status) apart. When an action rejects, the
+ * editor does NOT also show it in its banner: the slot shows it, where it belongs.
+ */
+export interface SlotError {
+  message: string;
+  code?: string;
+  status?: number;
+}
 export type { ExtraNavLink, NavEntry, NavGlyph, NavIcon, NavSection, NavSectionId } from "./nav";
 
 // --- routes --------------------------------------------------------------------------------
@@ -202,6 +214,47 @@ export interface MediaDetailFrameProps {
   onClose: () => void;
   /** The accessible name for the close control. */
   closeLabel: string;
+}
+
+/**
+ * `slots.mediaFile`: ONE file's whole detail, its form included. Export `MediaFile`.
+ * (docs/decisions/0001, X1)
+ *
+ * The default is the editor's own detail, which composes `MediaDetailFrame` from the
+ * `mediaDetail` slot: a theme that only rearranges the parts replaces that frame and keeps
+ * this; a theme that needs its own form replaces this. Setting both is a build error.
+ *
+ * What the caller may not do is ABSENT rather than flagged: no `saveAlt`/`trash` without
+ * `canEdit`, no `download` without `cms.mediaDownload`, no `tags` without `cms.mediaTerms` (and
+ * no `tags.set` without `canEdit`). Every action rejects with a {@link SlotError}.
+ *
+ * Only `tags.load` is stable across renders; the other actions are new functions on each one.
+ * Call them from handlers, not from effects that list them as dependencies.
+ */
+export interface MediaFileProps {
+  media: Media;
+  /** The file's public URL (`/media/<key>` through the API base). */
+  url: string;
+  tags?: {
+    /** Media vocabularies, and their terms by vocabulary slug. */
+    taxa: { id: string; slug: string; label: string }[];
+    terms: Record<string, { id: string; label: string }[]>;
+    /** The term ids this file has now. STABLE for the open file, so it is safe in effect deps. */
+    load(): Promise<string[]>;
+    /** Replace the file's terms with exactly these. Never call it after `load` rejected: the
+     * current terms are unknown then, and a set would silently drop every term not ticked. */
+    set?(termIds: string[]): Promise<void>;
+  };
+  /** Save the alt text (`null` clears it). Resolves with the saved row. */
+  saveAlt?(alt: string | null): Promise<Media>;
+  /** Move the file to the TRASH (restorable from the Media screen), not a purge. Does not ask:
+   * the slot confirms. On success the editor closes the detail, so the component unmounts
+   * during its own `await`. */
+  trash?(): Promise<void>;
+  /** Download the file under the name it was uploaded with. */
+  download?(): Promise<void>;
+  /** Close the detail. */
+  close(): void;
 }
 
 /** One file, as the library grid shows it. */

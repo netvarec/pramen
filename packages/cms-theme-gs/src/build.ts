@@ -21,10 +21,13 @@ import type { EditorSlot } from "@pramen/cms-editor/build";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-/** Slots that carry a deployment's own CONTENT rather than a look, so a theme has nothing to put
- * in them: `mediaSources` is the deployment's external stores. Named here, so leaving one out is
- * a decision on record rather than an omission. A project passes its own through `slots`. */
-export const GS_UNTHEMED_SLOTS = ["mediaSources"] as const satisfies readonly EditorSlot[];
+/** Slots the theme deliberately leaves at the editor's default. Named here, so leaving one out
+ * is a decision on record rather than an omission. A project passes its own through `slots`.
+ *
+ * - `mediaSources` carries a deployment's own CONTENT (its external stores), not a look.
+ * - `mediaFile` (the whole file detail): the theme dresses the file detail through its frame
+ *   (`mediaDetail`), which the editor's `mediaFile` composes; the two cannot both be set. */
+export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile"] as const satisfies readonly EditorSlot[];
 
 /** The theme's module for each slot it fills. Every slot the editor has except
  * {@link GS_UNTHEMED_SLOTS}, so a release that adds one is a type error here (`satisfies`), not a
@@ -70,6 +73,9 @@ export function gsEditor(options: GsEditorOptions = {}): GsEditorBuild {
   for (const [name, file] of Object.entries(GS_SLOTS) as [EditorSlot, string][]) {
     const own = options.slots?.[name];
     if (own === false) continue;
+    // A project that brings its own whole file detail (`mediaFile`) replaces the frame the
+    // theme dresses, so the theme's frame steps aside rather than failing the build.
+    if (name === "mediaDetail" && own === undefined && options.slots?.mediaFile) continue;
     slots[name] = own ?? fileURLToPath(new URL(file, import.meta.url));
   }
   // The project's module for a slot the theme does not fill, passed through as it is.

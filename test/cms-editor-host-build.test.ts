@@ -109,6 +109,11 @@ export function MediaDetailFrame({ title, preview, details, actions, onClose, cl
   return <Dialog isOpen title={title} closeLabel={closeLabel} onOpenChange={(o) => !o && onClose()}><div data-theme-slot="mediaDetail"><section>{preview}</section><aside>{details}{actions}</aside></div></Dialog>;
 }
 `],
+  mediaFile: ["media-file.tsx", `import type { MediaFileProps } from "@pramen/cms-editor/slots";
+export function MediaFile({ media, url, saveAlt, trash, close }: MediaFileProps) {
+  return <div data-theme-slot="mediaFile"><img src={url} alt={media.alt ?? ""} />{saveAlt ? <button onClick={() => saveAlt(null)}>a</button> : null}{trash ? <button onClick={() => trash()}>d</button> : null}<button onClick={close}>x</button></div>;
+}
+`],
   mediaGrid: ["media-grid.tsx", `import type { MediaGridProps, MediaLibraryEmptyProps } from "@pramen/cms-editor/slots";
 export function MediaGrid({ label, tiles }: MediaGridProps) {
   return <ul aria-label={label} data-theme-slot="mediaGrid">{tiles.map((t) => <li key={t.id}><button onClick={t.onOpen}>{t.src ? <img src={t.src} alt={t.alt} /> : t.ext}</button>{t.filename} {t.sizeLabel}</li>)}</ul>;
@@ -229,8 +234,13 @@ describe("buildEditor", () => {
     const dir = await scratch("theme");
     // A new slot without a fixture here would pass this test by omission.
     expect(Object.keys(THEME).sort()).toEqual(Object.keys(EDITOR_SLOTS).sort());
-    const slots = await writeTheme(dir);
+    // `mediaFile` and `mediaDetail` cannot both be set (see the case below), so this build
+    // takes the frame and the next test takes the whole detail.
+    const { mediaFile: _mediaFile, ...slots } = await writeTheme(dir);
     const js = await build({ slots });
+    // The positive control for every "module is gone" assertion below and in the mediaFile
+    // case: the default `mediaFile` IS linked here, so the path-comment format is pinned.
+    expect(js).toContain("cms-editor/src/media-file.tsx\n");
     for (const marker of ["pageHeader", "home", "detailHeader", "mediaDetail", "mediaGrid", "mediaLibraryEmpty", "account", "mediaSources"]) {
       expect(js, marker).toContain(`"data-theme-slot": "${marker}"`);
     }
@@ -245,6 +255,25 @@ describe("buildEditor", () => {
     }
     expect(js).not.toContain("useCondensed");
   }, 60_000);
+
+  // docs/decisions/0001, X1: the whole file detail, which composes the frame by default.
+  test("mediaFile replaces the whole file detail, and the default and its frame leave the bundle", async () => {
+    const dir = await scratch("theme-media-file");
+    const { mediaDetail: _mediaDetail, ...slots } = await writeTheme(dir);
+    const js = await build({ slots });
+    expect(js).toContain(`"data-theme-slot": "mediaFile"`);
+    expect(js).not.toContain("cms-editor/src/media-file.tsx\n");
+    // The default frame was reachable only through the default `mediaFile`.
+    expect(js).not.toContain("cms-editor/src/media-detail.tsx\n");
+  }, 60_000);
+
+  test("setting mediaFile and mediaDetail together is a build error", async () => {
+    const dir = await scratch("theme-both-media");
+    const slots = await writeTheme(dir);
+    const failed = await build({ slots: { mediaFile: slots.mediaFile!, mediaDetail: slots.mediaDetail! } }).catch((e: Error) => e);
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toContain('"mediaFile" and "mediaDetail" are both set');
+  });
 
   test("a theme's i18n import is the editor's own module, even from a nested copy of the package", async () => {
     // The locale lives in ONE module instance, so a slot reads the editor's language only if
