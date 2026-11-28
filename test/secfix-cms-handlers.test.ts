@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { defineSchema } from "../packages/server/src/sdk/schema";
-import { role } from "../packages/server/src/sdk/acl";
+import { policy, role } from "../packages/server/src/sdk/acl";
 import { authorizeHandler } from "../packages/server/src/sdk/handlers";
 import { compileAcl } from "../packages/server/src/runtime/acl";
 import { Db } from "../packages/server/src/runtime/db";
@@ -37,7 +37,16 @@ async function setup() {
   const pol = cmsPolicies();
   // `editor` reads drafts (cmsPolicies().editor), which is what a site's deployer token with
   // an editor role reads as.
-  const acl = compileAcl([role("anonymous", pol.public), role("editor", pol.editor), role("reviewer", pol.editor)]);
+  // Two narrowed authors for createMedia's duplicate path: one with no read grant on cms_media
+  // at all, one whose read scope admits no existing row.
+  const withoutMediaRead = pol.editor.filter((p) => !(p.entity === "cms_media" && p.action === "read"));
+  const acl = compileAcl([
+    role("anonymous", pol.public),
+    role("editor", pol.editor),
+    role("reviewer", pol.editor),
+    role("noMediaRead", withoutMediaRead),
+    role("otherMediaOnly", [...withoutMediaRead, policy("other:media:read", "cms_media", "read", { where: { id: "no-such-row" } })]),
+  ]);
   const adapter = new FailingDeleteAdapter();
   const files = createFiles({ tenant: "main", secret: SECRET, adapter });
   const enqueued: { kind: string; payload: any; delayMs?: number }[] = [];
@@ -49,7 +58,7 @@ async function setup() {
     files,
     tasks: { enqueue: async (t: any) => void enqueued.push(t) },
   });
-  const handlers = createCmsHandlers() as unknown as Record<string, H>;
+  const handlers = createCmsHandlers({ editorRoles: ["editor", "admin", "noMediaRead", "otherMediaOnly"] }) as unknown as Record<string, H>;
   const call = async (name: string, ctx: any, raw: unknown) => {
     const h = handlers[name]!;
     if (h.auth !== undefined && !authorizeHandler(h.auth as never, ctx.identity)) throw new Error("forbidden");
@@ -108,6 +117,16 @@ describe("createMedia registers only a media upload, once", () => {
     await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(expect.objectContaining({ status: 409 }));
   });
 
+  // The existing row comes back only through the caller's read scope: a caller who cannot read
+  // it, or cannot read cms_media at all, gets the same 409 and none of the row's fields.
+  test("a row outside the caller's read scope, or no read grant at all, is a 409", async () => {
+    const { mk, call, files, adapter } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    await call("createMedia", mk(EDITOR), { ref });
+    await expect(call("createMedia", mk({ userId: "o", roles: ["otherMediaOnly"] }), { ref })).rejects.toThrow(expect.objectContaining({ status: 409 }));
+    await expect(call("createMedia", mk({ userId: "n", roles: ["noMediaRead"] }), { ref })).rejects.toThrow(expect.objectContaining({ status: 409 }));
+  });
+
   test("the storage key is stored in its own unique column", async () => {
     const { mk, call, files, adapter, driver } = await setup();
     const ref = await upload(files, adapter, { prefix: "media" });
@@ -116,18 +135,18 @@ describe("createMedia registers only a media upload, once", () => {
     expect(stored[0]?.fileKey).toBe(ref.key);
   });
 
-  test("a registration that passes the duplicate check still cannot insert a second row", async () => {
+  test("a registration that passes the duplicate check still cannot insert a second row, and gets the first", async () => {
     // What two overlapping registrations on D1 look like to the second one: the check ran
     // before the first insert landed. Simulated by a row that holds the key in `fileKey` but
-    // not in `file`, so the check finds nothing and only the unique index can refuse.
+    // not in `file`, so the check finds nothing and only the unique index can refuse. The
+    // refusal then answers like any repeated registration: the row that won, `existing: true`.
     const { mk, call, files, adapter, driver } = await setup();
     const ref = await upload(files, adapter, { prefix: "media" });
-    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "fileKey") VALUES (?, ?, ?)`, [
-      "00000000-0000-4000-8000-000000000001",
-      JSON.stringify({ ...ref, key: "main/media/other" }),
-      ref.key,
-    ]);
-    await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(/already in the media library/);
+    const winner = "00000000-0000-4000-8000-000000000001";
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "fileKey") VALUES (?, ?, ?)`, [winner, JSON.stringify({ ...ref, key: "main/media/other" }), ref.key]);
+    const res = await call("createMedia", mk(EDITOR), { ref });
+    expect(res.id).toBe(winner);
+    expect(res.existing).toBe(true);
     const rows = await driver.exec(`SELECT "id" FROM "cms_media"`, []);
     expect(rows).toHaveLength(1);
   });

@@ -62,6 +62,49 @@ describe("mediaUploader", () => {
     expect(log.filter((x) => x === "createMedia")).toHaveLength(1);
   });
 
+  test("overlapping calls for the same file share one attempt", async () => {
+    const { api, log } = fakeApi();
+    const upload = mediaUploader(api as never);
+    const f = file();
+    const [a, b] = await Promise.all([upload(f), upload(f)]);
+    expect(a).toBe(b);
+    expect(log.filter((x) => x === "signMediaUpload")).toHaveLength(1);
+    expect(log.filter((x) => x === "createMedia")).toHaveLength(1);
+  });
+
+  // The signed url expires; the bytes may still have landed (a PUT whose answer was lost).
+  test("after the url expired, the bytes that landed are registered without signing again", async () => {
+    const { api, log } = fakeApi({ failPuts: 1 });
+    let clock = 0;
+    const upload = mediaUploader(api as never, () => clock);
+    const f = file();
+    await expect(upload(f)).rejects.toBeDefined();
+    clock = 15 * 60 * 1000;
+    await upload(f);
+    expect(log).toEqual(["signMediaUpload", "put /files/upload/1", "createMedia"]);
+  });
+
+  test("after the url expired with nothing in storage, the file is signed again", async () => {
+    const { api, log } = fakeApi({ failPuts: 1 });
+    const original = api.call;
+    let refusedOnce = false;
+    api.call = async (name: string) => {
+      if (name === "createMedia" && !refusedOnce) {
+        refusedOnce = true;
+        log.push(name);
+        throw new ApiError("uploaded file not found in storage", "bad_request", 400);
+      }
+      return original(name);
+    };
+    let clock = 0;
+    const upload = mediaUploader(api as never, () => clock);
+    const f = file();
+    await expect(upload(f)).rejects.toBeDefined();
+    clock = 15 * 60 * 1000;
+    await upload(f);
+    expect(log).toEqual(["signMediaUpload", "put /files/upload/1", "createMedia", "signMediaUpload", "put /files/upload/2", "createMedia"]);
+  });
+
   test("progress is reported once the bytes are out", async () => {
     const { api } = fakeApi();
     const seen: [number, number][] = [];

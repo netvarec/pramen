@@ -17,6 +17,7 @@ import { LoadFailed, usePagedList } from "./list-state";
 import { editorCall, MediaPickerContent } from "./media-source-ui";
 import { mediaSources } from "./media-sources";
 import { MediaUpload } from "./media-upload";
+import { useApp } from "./app-context";
 import { mediaUploader } from "./media-upload-flow";
 import { isRichTextDoc, richTextToPlainText } from "./rich-text";
 import type { FieldDefinition, FieldValue, FieldValues, Media, ReferenceOption, ReferenceResult, RichTextDoc } from "./types";
@@ -867,6 +868,9 @@ const PICKER_PAGE_SIZE = 60;
  */
 export function MediaPicker({ api, onClose, onPick }: { api: Api; onClose: () => void; onPick: (id: string) => void }) {
   const { t } = useI18n();
+  // Upload only for a caller who may author: a reviewer reaches field forms too, and the
+  // `mediaUpload` slot is never opened for a caller who may not upload (docs/decisions/0001, X3).
+  const { cms: { canEdit } } = useApp();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const fetchPage = useCallback((offset: number, limit: number) => api.listMedia({ limit, offset }), [api]);
@@ -901,7 +905,7 @@ export function MediaPicker({ api, onClose, onPick }: { api: Api; onClose: () =>
       setBusy(false);
     }
   };
-  if (MediaUpload && pendingUpload) {
+  if (MediaUpload && pendingUpload && canEdit) {
     return (
       <MediaUpload
         files={pendingUpload}
@@ -937,7 +941,7 @@ export function MediaPicker({ api, onClose, onPick }: { api: Api; onClose: () =>
               <Text size="small" weight="medium">
                 {t("picker.media.upload")}
               </Text>
-              <input type="file" className="text-small text-fg-muted" disabled={busy} onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+              <input type="file" className="text-small text-fg-muted" disabled={busy || !canEdit} onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
             </label>
             {list.phase === "loading" ? <p className="text-sm text-fg-subtle">{t("common.loading")}</p> : null}
             {list.phase === "failed" ? <LoadFailed onRetry={list.reload} /> : null}

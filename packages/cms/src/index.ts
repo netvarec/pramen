@@ -4404,18 +4404,25 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // target. So only the `media/` prefix `signMediaUpload` mints is accepted, and only
       // once: two rows sharing a blob would let purging one delete the other's bytes.
       if (!input.ref.key.startsWith(`${ctx.tenant}/media/`)) throw new BadRequest("ref.key is not a media upload");
-      const dup = await cdb(ctx).exec("SELECT id FROM cms_media WHERE json_extract(file, '$.key') = ? LIMIT 1", input.ref.key);
-      if (dup[0]) {
-        // A RETRY of the same upload (the response to the first call was lost) gets the row it
-        // created, so an upload queue can retry safely (docs/decisions/0001, X3). Only through
-        // the caller's read scope, which also hides the trash: the raw lookup above bypasses
-        // the ACL and sees trashed rows, and the key is public in every /media/ URL, so
-        // returning what IT found would hand a caller a row `find` would not, or report
-        // success for a file that is not in the library. Otherwise still a refusal, now a 409.
-        const mine = await cdb(ctx).find({ from: "cms_media", where: { id: String(dup[0].id) }, limit: 1 });
+      // A RETRY of the same upload (the response to the first call was lost) gets the row it
+      // created, so an upload queue can retry safely (docs/decisions/0001, X3). Only through
+      // the caller's read scope, which also hides the trash: the raw lookups bypass the ACL and
+      // see trashed rows, and the key is public in every /media/ URL, so returning what THEY
+      // found would hand a caller a row `find` would not, or report success for a file that is
+      // not in the library. Otherwise a refusal, a 409. A caller with no read grant on cms_media
+      // at all gets the ACL's 403 from `find`; that is "every other case" too, so the same 409.
+      const existing = async (id: string) => {
+        const mine = await cdb(ctx)
+          .find({ from: "cms_media", where: { id }, limit: 1 })
+          .catch((e: unknown) => {
+            if (e instanceof PramenError && e.status === 403) return [];
+            throw e;
+          });
         if (mine[0]) return { ...mine[0], existing: true as const };
         throw new Conflict("this file is already in the media library");
-      }
+      };
+      const dup = await cdb(ctx).exec("SELECT id FROM cms_media WHERE json_extract(file, '$.key') = ? LIMIT 1", input.ref.key);
+      if (dup[0]) return existing(String(dup[0].id));
       const head = await ctx.files.head(input.ref.key);
       if (!head) throw new BadRequest("uploaded file not found in storage");
       const file: FileRef = {
@@ -4439,9 +4446,11 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       } catch (e) {
         // A registration of the same key that overlapped this one got its row in first (the
         // check above is not atomic with this insert on D1): the unique `fileKey` refused the
-        // second row, so this is the same duplicate the check reports, not a 500.
-        if (isFileKeyConflict(e)) throw new BadRequest("this file is already in the media library");
-        throw e;
+        // second row. Answered exactly like a repeated registration, through the row that won.
+        if (!isFileKeyConflict(e)) throw e;
+        const won = await cdb(ctx).exec(`SELECT id FROM cms_media WHERE "fileKey" = ? LIMIT 1`, input.ref.key);
+        if (!won[0]) throw new Conflict("this file is already in the media library");
+        return existing(String(won[0].id));
       }
     }, {
       ...editor,
