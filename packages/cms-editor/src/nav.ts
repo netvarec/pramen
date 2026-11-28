@@ -421,3 +421,55 @@ export interface AccountMenuHost {
 export function readAccountMenuConfig(host: AccountMenuHost | undefined): unknown {
   return host?.PRAMEN_CMS_EDITOR?.accountMenu;
 }
+
+/**
+ * The slug segment under `prefix`, DECODED.
+ *
+ * `useRoute().pathname` comes off a `URL`, so it is percent-encoded; the slugs it is compared
+ * against are the raw values the server stored. buzola encodes when it builds an href and
+ * decodes into `params` when it matches, so routing is unaffected. Only this comparison was,
+ * and a content type called `články` navigated correctly to a nav with nothing lit.
+ *
+ * A malformed sequence (`%zz`) throws in `decodeURIComponent`; that cannot match any slug
+ * either way, so it degrades to no highlight rather than tearing down the chrome.
+ */
+export function segmentAt(pathname: string, prefix: string): string | undefined {
+  if (!pathname.startsWith(prefix)) return undefined;
+  const raw = pathname.slice(prefix.length).split("/")[0];
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * The key of the nav entry lit for a path (`NavContext.active`).
+ *
+ * `detailSection` is the key a mounted screen published because its route cannot say it: the
+ * page editor publishes `type:<slug>` of the page it loaded (docs/decisions/0001, X6). It counts
+ * only on `/pages/:id`, and only after the route's own `col:`/`type:` keys. "Pages" stays lit
+ * on `/pages/:id` when nothing was published (a pooled deployment, or before the page loads).
+ */
+export function activeNavKey(pathname: string, detailSection: string | null): string {
+  const collectionSlug = segmentAt(pathname, "/collections/");
+  const typeSlug = segmentAt(pathname, "/types/");
+  const appSlug = segmentAt(pathname, "/apps/");
+  return collectionSlug ? `col:${collectionSlug}`
+    : typeSlug ? `type:${typeSlug}`
+    : pathname.startsWith("/pages/") && detailSection ? detailSection
+    : appSlug ? `app:${appSlug}`
+    : pathname.startsWith("/pages") || pathname === "/" ? "pages"
+    : pathname.startsWith("/media") ? "media"
+    // `/schema` rather than `/types`, because `/types/:slug` is already one content type's
+    // PAGE LIST, a different thing entirely, and the entry keyed `type:<slug>` above.
+    : pathname.startsWith("/schema") ? "types"
+    : pathname.startsWith("/menus") ? "menus"
+    : pathname.startsWith("/taxonomies") ? "taxonomies"
+    : pathname.startsWith("/widgets") ? "widgets"
+    : pathname.startsWith("/redirects") ? "redirects"
+    : pathname.startsWith("/users") ? "users"
+    : pathname.startsWith("/settings") ? "settings"
+    : "";
+}

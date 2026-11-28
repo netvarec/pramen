@@ -18,7 +18,10 @@ there are no backward-compatibility guarantees yet.
 
 - **The open page lights its content type in the nav (`@pramen/cms-editor`).** On a deployment
   split by content type, `/pages/:id` used to light nothing; it now lights `type:<slug>` once the
-  page has loaded. `NavContext.active` holds that key, which a `transformNav` hook sees.
+  page has loaded. `NavContext.active` holds that key, which a `transformNav` hook and an
+  account-menu row's `visible` see. Visible side effect: the chrome's breadcrumb on an open page
+  gains its section half there ("News › Page title", the section a way back to its list), as
+  every other detail screen already had.
 
 - **The editor's nav entries and brand are real links (`@pramen/cms-editor`).** Both chromes
   (and the topbar's phone dialog) render route entries and the brand as `<a href>`, so

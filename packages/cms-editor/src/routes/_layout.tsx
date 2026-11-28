@@ -25,7 +25,7 @@ import type { AccountMenuEntry, ChromeProps, NavRoute } from "../chrome-shared";
 import { pagesHidden, splitsByType } from "../components";
 import { opensInSameTab } from "../mount";
 import { setTheme, useTheme } from "../theme";
-import { accountMenuFor, applyNavTransform, buildNav, navSections, navSectionsAreLabelled, readAccountMenuConfig, resolveAccountMenu, type AccountMenuHost, type ExtraNavLink } from "../nav";
+import { accountMenuFor, activeNavKey, applyNavTransform, buildNav, navSections, navSectionsAreLabelled, readAccountMenuConfig, resolveAccountMenu, type AccountMenuHost, type ExtraNavLink } from "../nav";
 import { navHooks } from "../nav-hooks";
 import type { EditorPage, NavContext } from "../slots";
 
@@ -43,27 +43,8 @@ export type EditorPagesMatchRouter = Assert<
  * `CHROME_LAYOUT`. A theme's rows (`navHooks.accountMenu`) follow them. */
 const CONFIGURED_ACCOUNT_MENU = resolveAccountMenu(readAccountMenuConfig(globalThis as AccountMenuHost));
 
-/**
- * The slug segment under `prefix`, DECODED.
- *
- * `useRoute().pathname` comes off a `URL`, so it is percent-encoded; the slugs it is compared
- * against are the raw values the server stored. buzola encodes when it builds an href and
- * decodes into `params` when it matches, so routing is unaffected. Only this comparison was,
- * and a content type called `články` navigated correctly to a nav with nothing lit.
- *
- * A malformed sequence (`%zz`) throws in `decodeURIComponent`; that cannot match any slug
- * either way, so it degrades to no highlight rather than tearing down the chrome.
- */
-export function segmentAt(pathname: string, prefix: string): string | undefined {
-  if (!pathname.startsWith(prefix)) return undefined;
-  const raw = pathname.slice(prefix.length).split("/")[0];
-  if (!raw) return undefined;
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
+// `segmentAt` and the lit-entry rule live in `nav.ts`, where they are tested.
+export { segmentAt } from "../nav";
 
 export default function RootLayout() {
   const { isAdmin, me, collections, adminPages, contentTypes, cms, error, reconfigure, confirmNavigation } = useApp();
@@ -88,39 +69,11 @@ export default function RootLayout() {
   // first paint, and a PANEL is handed the same value: three readers, so one store.
   const theme = useTheme();
 
-  // The active collection slug, if we're under /collections/:slug(/...).
-  const collectionSlug = segmentAt(pathname, "/collections/");
-  // …and the active content type, under /types/:slug.
-  const typeSlug = segmentAt(pathname, "/types/");
-  // …and the active Block Kit page, under /apps/:slug.
-  const appSlug = segmentAt(pathname, "/apps/");
-
   // The nav key a mounted screen published because its route cannot say it (see
   // `useNavSection`): the page editor publishes `type:<slug>` of the page it loaded.
   const [detailSection, setDetailSection] = useState<string | null>(null);
-
-  // "Pages" stays lit while editing a page (/pages/:id) too, on a deployment that still HAS a
-  // pooled Pages entry. Split by type, the route carries a page id and nothing else, so the
-  // page editor publishes its type once it has loaded the page, and that entry is lit
-  // (docs/decisions/0001, X6). Until then, or for a page whose type is gone, nothing is.
-  // `NavContext.active` therefore holds `type:<slug>` on `/pages/:id` there, which is what
-  // `transformNav` sees.
-  const active = collectionSlug ? `col:${collectionSlug}`
-    : typeSlug ? `type:${typeSlug}`
-    : pathname.startsWith("/pages/") && detailSection ? detailSection
-    : appSlug ? `app:${appSlug}`
-    : pathname.startsWith("/pages") || pathname === "/" ? "pages"
-    : pathname.startsWith("/media") ? "media"
-    // `/schema` rather than `/types`, because `/types/:slug` is already one content type's
-    // PAGE LIST, a different thing entirely, and the entry keyed `type:<slug>` above.
-    : pathname.startsWith("/schema") ? "types"
-    : pathname.startsWith("/menus") ? "menus"
-    : pathname.startsWith("/taxonomies") ? "taxonomies"
-    : pathname.startsWith("/widgets") ? "widgets"
-    : pathname.startsWith("/redirects") ? "redirects"
-    : pathname.startsWith("/users") ? "users"
-    : pathname.startsWith("/settings") ? "settings"
-    : "";
+  // The lit entry, from the path and that published key. See `activeNavKey`.
+  const active = activeNavKey(pathname, detailSection);
 
   // Host-configured links to companion tools (e.g. a curation page), from the shell.
   const extraNav: ExtraNavLink[] = typeof window !== "undefined" ? window.PRAMEN_CMS_EDITOR?.extraNav ?? [] : [];
