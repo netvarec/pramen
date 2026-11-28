@@ -283,7 +283,7 @@ export interface AdminPageMeta {
    * deployment's panel bundle registered under this slug). */
   kind: AdminPageKind;
   /** Where it also appears as a section, as declared. Absent when it declares none. */
-  section?: { contentType: string };
+  section?: AdminSectionDef;
 }
 
 /** Validate a registry at boot: slugs are unique and routable, and every screen can be
@@ -320,8 +320,13 @@ function validateSection(slug: string, section: unknown): void {
   if (keys.length !== 1 || !(ADMIN_SECTION_PARENTS as readonly string[]).includes(keys[0]!)) {
     throw new Error(`pramen/cms: admin page '${slug}' section must name exactly one parent (${ADMIN_SECTION_PARENTS.join(", ")}), got ${JSON.stringify(section)}`);
   }
+  // The same shape a content type's slug is held to (`assertRegistryKey`), checked on the raw
+  // value: "Page" or " page" names a type that can never exist, and the editor compares
+  // exactly, so a trimmed or case-folded check here would pass a section that never shows.
   const value = s[keys[0]!];
-  if (typeof value !== "string" || value.trim() === "") throw new Error(`pramen/cms: admin page '${slug}' section.${keys[0]} must be a non-empty slug`);
+  if (typeof value !== "string" || !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(value) || value.length > 80) {
+    throw new Error(`pramen/cms: admin page '${slug}' section.${keys[0]} must be a slug (lowercase letters, digits, and single hyphens or underscores), got ${JSON.stringify(value)}`);
+  }
 }
 
 const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -364,7 +369,7 @@ export function createAdminPageHandlers(pages: readonly AdminScreenDef[], opts: 
     listAdminPages: query((ctx): AdminPageMeta[] =>
       pages
         .filter((p) => mayOpen(ctx, p))
-        .map((p) => ({ slug: p.slug, label: p.label, icon: p.icon, navOrder: p.navOrder ?? NAV_ORDER.adminPages, kind: isAdminPanel(p) ? "panel" : "blocks", ...(p.section ? { section: { contentType: p.section.contentType } } : {}) })),
+        .map((p) => ({ slug: p.slug, label: p.label, icon: p.icon, navOrder: p.navOrder ?? NAV_ORDER.adminPages, kind: isAdminPanel(p) ? "panel" : "blocks", ...(p.section ? { section: { ...p.section } } : {}) })),
     ),
 
     /**

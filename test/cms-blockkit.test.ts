@@ -64,7 +64,11 @@ describe("the registry", () => {
     expect(() => validateAdminPages([page({ section: {} as never })])).toThrow(/exactly one parent/);
     expect(() => validateAdminPages([page({ section: { collection: "x" } as never })])).toThrow(/exactly one parent/);
     expect(() => validateAdminPages([page({ section: { contentType: "page", collection: "x" } as never })])).toThrow(/exactly one parent/);
-    expect(() => validateAdminPages([page({ section: { contentType: " " } })])).toThrow(/non-empty slug/);
+    // The shape a content type's slug is held to, on the raw value: these name no type ever.
+    for (const bad of [" ", "Page", " page", "page ", "a--b", "x".repeat(81)]) {
+      expect(() => validateAdminPages([page({ section: { contentType: bad } })]), JSON.stringify(bad)).toThrow(/must be a slug/);
+    }
+    expect(() => validateAdminPages([page({ section: { contentType: "seeded_doc" } })])).not.toThrow();
   });
 });
 
