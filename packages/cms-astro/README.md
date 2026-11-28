@@ -119,6 +119,7 @@ pramenCms({
     panels: ["/admin/curation.js"],            // YOUR React screens inside the chrome
     previewUrl: "/preview",                    // YOUR page that renders a draft
     hideControls: ["mediaFilters"],            // turn off optional search/filter controls; see below
+    topbar: { crumb: false },                  // topbar layout: no record name beside the brand; see below
     accountMenu: [{ label: "Content structure", page: "schema", icon: "types", requiresNav: "types" }],
   },
 })
@@ -141,6 +142,11 @@ capability: `"types"` exists only for someone who may author the schema, `"users
 admin. A row naming a page that does not exist is dropped with a warning. For anything a JSON
 config cannot say (renaming or hiding nav entries, a visibility predicate), a theme built with
 `buildEditor()` has the `nav` slot; see that package's README.
+
+`topbar` dresses the `layout: "topbar"` chrome. `crumb: false` drops the open record's name
+beside the brand, for a deployment whose detail screens name their record in their own header.
+Default `{ crumb: true }`; the sidebar layout ignores it, and an unusable value is warned about
+and falls back.
 
 ### `locale` and `messages`: the editor's language
 

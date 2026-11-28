@@ -2129,14 +2129,16 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             wrapper was gone the two "primary" actions in this app were visibly different
             colours on the dark theme: `surface-inverted` (cream) here, `brand-primary`
             (mint) everywhere else. */}
-        <input ref={fileInput} type="file" multiple hidden disabled={busy} onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
-        <Button className="shrink-0" isDisabled={busy} onPress={() => fileInput.current?.click()}>
+        {/* Disabled for a session that may not author (`canEdit`, e.g. reviewer-only): the
+            upload would 403 after the files were picked, which is the worst moment to learn it. */}
+        <input ref={fileInput} type="file" multiple hidden disabled={busy || !canEdit} onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
+        <Button className="shrink-0" isDisabled={busy || !canEdit} onPress={() => fileInput.current?.click()}>
           {busy ? t("media.uploading") : t("media.upload")}
         </Button>
         {/* One action per media source, beside Upload and under the same gate. Direct children
             of the header, as the upload button is, so a header slot that restyles or moves the
             editor's `Button`s (the GS upload hub) treats them alike. None by default. */}
-        {mediaSourceActions(mediaSources, setSource, busy)}
+        {mediaSourceActions(mediaSources, setSource, busy || !canEdit)}
       </Hero>
       <div className={WRAP}>
         {/* Order and type, above the grid rather than in the header: the header is the
@@ -2268,7 +2270,9 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             canEdit={canEdit}
             canDownload={mediaDownload}
             onClose={() => setSelected(null)}
-            onSaved={(m) => { setSelected(m); list.patch((prev) => prev.map((x) => (x.id === m.id ? m : x))); }}
+            // Patched in place, except under a SEARCH: it matches the alt text too, so the edit
+            // can move the file out of (or into) what is on screen. Same rule as tags below.
+            onSaved={(m) => { setSelected(m); if (search) list.reload(); else list.patch((prev) => prev.map((x) => (x.id === m.id ? m : x))); }}
             onDeleted={(id) => { setSelected(null); list.patch((prev) => prev.filter((x) => x.id !== id)); loadTrash(); }}
             // Only while a tag filter is on, and only then: retagging the open file can move
             // it out of (or into) the current narrowing, so leaving the grid alone would show

@@ -69,6 +69,7 @@ export default function RootLayout() {
   const { isAdmin, me, collections, adminPages, contentTypes, cms, error, reconfigure, confirmNavigation } = useApp();
   const navigate = useNavigate();
   const { pathname } = useRoute();
+  const router = useRouter();
 
   // Every chrome action is a way OUT of the current screen, so it runs through that screen's
   // unsaved-changes guard first (the page editor registers one; with no guard registered
@@ -141,7 +142,7 @@ export default function RootLayout() {
   // on; what this supplies is the URL the BROWSER will resolve a relative href against: the
   // current document, not the origin. Empty when there is no `window`, which makes every
   // href unparseable and so degrades to the safe new-tab default.
-  const basePath = useRouter().basePath;
+  const basePath = router.basePath;
   const documentUrl = typeof window !== "undefined" ? window.location.href : "";
 
   /** Navigate to a nav entry, through the guard. Not inlined into `chrome` below because
@@ -173,6 +174,19 @@ export default function RootLayout() {
     onHome: guarded(() => navigate("home")),
     accountItems,
     onGo,
+    // Fail-soft like `applyNavTransform`: an entry naming an unknown page or missing a param
+    // (a theme's `transformNav`) makes `buildPagePath` throw, and at render that would take the
+    // whole layout down. Such an entry gets an inert `#` href and still fails only on click,
+    // as it did when entries were buttons.
+    routeHref: (entry) => {
+      try {
+        return router.buildPagePath(entry.page, entry.params);
+      } catch (e) {
+        console.error(`pramen/cms-editor: nav entry "${entry.key}" has no route: ${e instanceof Error ? e.message : String(e)}`);
+        return "#";
+      }
+    },
+    homeHref: router.buildPagePath("home"),
     sameTab: (link) => opensInSameTab(link.href, link.target, basePath, documentUrl),
     confirmNavigation,
     children: (

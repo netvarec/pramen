@@ -16,6 +16,16 @@ there are no backward-compatibility guarantees yet.
 
 ### Changed
 
+- **The editor's nav entries and brand are real links (`@pramen/cms-editor`).** Both chromes
+  (and the topbar's phone dialog) render route entries and the brand as `<a href>`, so
+  middle-click and "open in new tab" work; a plain click still routes through the
+  unsaved-changes guard. Entries folded into a topbar section menu stay menu items. A theme's
+  `transformNav` entry that names no route gets an inert `#` and a console error instead of
+  breaking the layout. Upload and media-source actions are disabled for a session without
+  `canEdit`; saving alt text under an active search reloads the library.
+- **`admin.topbar: { crumb: false }` (`@pramen/cms-astro`, `@pramen/cms-editor`)** drops the
+  record's name beside the brand in the topbar layout. Default unchanged.
+
 - **A cold isolate on an unchanged store boots with one read (`@pramen/server`, `@pramen/cms`;
   #100).** The D1 boot and a DO's first fetch now keep a **boot fingerprint** in `_pramen_meta`
   (SHA-256 of the schema, the declared data-migration ids, the outbox DDL and each bootstrap
