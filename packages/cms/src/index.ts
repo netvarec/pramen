@@ -4622,6 +4622,10 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // index existed (the backfill leaves it NULL) or written by something other than
       // `createMedia`. Then the object is that row's too, and only this row goes. Raw `exec`
       // so a row in the trash counts as well: it can still be restored.
+      //
+      // Known gap: on D1 (no single writer) two purges of the LAST two holders running at once
+      // can each see the other and both keep the object, leaving it served at /media with no
+      // row. Only for duplicates from before the unique index; a later purge cannot reach it.
       const shared = key
         ? await db.exec(`SELECT 1 AS x FROM cms_media WHERE id <> ? AND ("fileKey" = ? OR json_extract(file, '$.key') = ?) LIMIT 1`, input.id, key, key)
         : [];
@@ -7294,7 +7298,9 @@ export const cmsMigrations: readonly DataMigration[] = [
         // Only a store without JSON1 (see the migration above) falls back. Anything else (a
         // timeout, a limit) is a real failure: walking the rows one UPDATE at a time after it
         // would only spend the request's query budget and fail anyway.
-        if (!/no such function/i.test(e instanceof Error ? e.message : String(e))) throw e;
+        // SQLite says "no such function"; Postgres (the `postgresDialect` port) says
+        // "function json_extract(...) does not exist".
+        if (!/no such function|function .* does not exist/i.test(e instanceof Error ? e.message : String(e))) throw e;
       }
       const rows = await db.find({ from: "cms_media", where: { fileKey: { isNull: true } }, orderBy: [{ column: "createdAt" }, { column: "id" }] });
       const taken = new Set((await db.find({ from: "cms_media", where: { fileKey: { isNull: false } }, select: ["fileKey"] })).map((r) => String(r.fileKey)));
