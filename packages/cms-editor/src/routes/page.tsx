@@ -6,6 +6,7 @@ import { createPage, useNavigate, useRouter } from "@buzola/router";
 import { Button } from "@podoba/react";
 import { useEffect, useState } from "react";
 import { useApp } from "../app-context";
+import { useNavSection } from "../breadcrumb";
 import { Notice, PageEditor, errMsg, splitsByType, visibleTabs, type InspectorTab } from "../components";
 import { useI18n } from "../i18n";
 import type { BlockType, Page } from "../types";
@@ -52,6 +53,9 @@ export default createPage()
     // The same decision as an href, for the detail header. Derived from the same condition
     // rather than from `backToList`, which only navigates.
     const backHref = splitsByType(contentTypes, cms) && ownType ? router.buildPagePath("type", { slug: ownType.slug }) : router.buildPagePath("home");
+    // …and the nav lights that type's entry while the page is open (docs/decisions/0001, X6).
+    // Only on a deployment split by type; with one pooled list "Pages" is lit by the route.
+    useNavSection(splitsByType(contentTypes, cms) && ownType ? `type:${ownType.slug}` : null);
 
     // The visible set comes from the server (`visibleTabs`), so a deep link to `?tab=i18n`
     // on a single-locale deployment falls back to settings, and the URL is REWRITTEN to

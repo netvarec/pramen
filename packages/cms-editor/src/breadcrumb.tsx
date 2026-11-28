@@ -46,3 +46,21 @@ export function useCrumb(label: string | null | undefined): void {
     return () => publish(null);
   }, [label, publish]);
 }
+
+const PublishSection = createContext<(key: string | null) => void>(() => {});
+
+/** Where a mounted screen says which nav entry it belongs to, when the route alone cannot
+ * (docs/decisions/0001, X6): `/pages/:id` carries an id, not the page's content type. */
+export function NavSectionProvider({ publish, children }: { publish: (key: string | null) => void; children: ReactNode }) {
+  return <PublishSection.Provider value={publish}>{children}</PublishSection.Provider>;
+}
+
+/** Publish the nav key this screen belongs to (e.g. `type:news`), withdrawn on unmount. Same
+ * effect-based shape as `useCrumb`. */
+export function useNavSection(key: string | null | undefined): void {
+  const publish = useContext(PublishSection);
+  useEffect(() => {
+    publish(key ?? null);
+    return () => publish(null);
+  }, [key, publish]);
+}
