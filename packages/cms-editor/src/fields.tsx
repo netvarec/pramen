@@ -217,6 +217,7 @@ export function FieldForm({ schema, value, onChange, api }: { schema: FieldDefin
  * `CONTROL` skin instead, the same way `number`/`date` already do.
  */
 function FieldInput({ def, value, onChange, api, hideLabelAs, siblings }: { def: FieldDefinition; value: FieldValue; onChange: (v: FieldValue) => void; api: Api; hideLabelAs?: string; siblings?: FieldValues }) {
+  const { t } = useI18n();
   const label: ReactNode = hideLabelAs !== undefined ? undefined : (
     <>
       {def.label ?? def.name} {def.required ? <span className="text-danger">*</span> : null}
@@ -280,8 +281,12 @@ function FieldInput({ def, value, onChange, api, hideLabelAs, siblings }: { def:
         <IsoDatePicker
           label={label}
           description={hint}
+          calendarLabel={t("field.date.openCalendar")}
           granularity={def.type === "date" ? "day" : "minute"}
-          value={typeof value === "string" ? value : null}
+          // The server also accepts a space for the `T` (`2026-03-01 09:30`), which the native
+          // input showed; the picker reads only `T`, so that one shape is normalized for
+          // display. Nothing is written until the field is edited.
+          value={typeof value === "string" ? value.replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, "$1T$2") : null}
           onChange={onChange}
         />
       );

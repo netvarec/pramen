@@ -7,6 +7,8 @@ import type { Translation } from "../types";
 
 export const en = {
   // --- publish field
+  /** The accessible name of a date field's calendar button. */
+  "field.date.openCalendar": "Open calendar",
   "field.publish.notPublished": "Not published",
   /** `{when}` is the scheduled date and time, formatted for the locale. */
   "field.publish.scheduledFor": "Scheduled for {when}",
@@ -95,6 +97,7 @@ export const en = {
 };
 
 export const cs: Translation<typeof en> = {
+  "field.date.openCalendar": "Otevřít kalendář",
   "field.publish.notPublished": "Nepublikováno",
   "field.publish.scheduledFor": "Naplánováno na {when}",
   "field.publish.publishedAt": "Publikováno {when}",
