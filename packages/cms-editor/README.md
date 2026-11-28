@@ -515,7 +515,8 @@ A few things the contracts decide for you, so a theme does not have to rediscove
   and its `Browser` gets `call` (the editor's own handler transport, as the signed-in editor),
   `mode` (`"pick"` in a field's picker, `"library"` from the Media screen), `onDone(mediaId)` and
   `onCancel()`. The source does the import itself, through handlers of your own: copy the file
-  into storage, create an ordinary `cms_media` row, and hand its id to `onDone`. In the picker
+  into storage, create an ordinary `cms_media` row (with `fileKey` set to the storage key, as
+  `createMedia` does, so the one-row-per-file index covers it), and hand its id to `onDone`. In the picker
   each source is a tab beside "Library", and `onDone` picks the id exactly as choosing a tile
   does. On the Media screen each source is a `Button` beside Upload (a direct child of the page
   header, like Upload, so a `pageHeader` slot receives it in `children` and should render every

@@ -13,7 +13,7 @@ import { Db } from "../packages/server/src/runtime/db";
 import { migrate } from "../packages/server/src/runtime/migrate";
 import { createFiles, handleFileRequest, MemoryAdapter } from "../packages/server/src/runtime/storage";
 import { bunSqliteDriver } from "./sqlite-driver";
-import { cmsSchema, cmsPolicies, createCmsHandlers, cmsTasks, cmsBootstrap } from "../packages/cms/src/index";
+import { cmsSchema, cmsPolicies, createCmsHandlers, cmsTasks, cmsBootstrap, cmsMigrations } from "../packages/cms/src/index";
 import { query } from "../packages/server/src/sdk/handlers";
 
 type H = { run: (c: unknown, i: unknown) => Promise<any>; auth?: unknown; input?: (raw: unknown) => unknown };
@@ -91,6 +91,76 @@ describe("createMedia registers only a media upload, once", () => {
     const row = await call("createMedia", mk(EDITOR), { ref });
     expect(row.id).toBeTruthy();
     await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(/already in the media library/);
+  });
+
+  test("the storage key is stored in its own unique column", async () => {
+    const { mk, call, files, adapter, driver } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    const row = await call("createMedia", mk(EDITOR), { ref });
+    const stored = await driver.exec(`SELECT "fileKey" FROM "cms_media" WHERE "id" = ?`, [row.id]);
+    expect(stored[0]?.fileKey).toBe(ref.key);
+  });
+
+  test("a registration that passes the duplicate check still cannot insert a second row", async () => {
+    // What two overlapping registrations on D1 look like to the second one: the check ran
+    // before the first insert landed. Simulated by a row that holds the key in `fileKey` but
+    // not in `file`, so the check finds nothing and only the unique index can refuse.
+    const { mk, call, files, adapter, driver } = await setup();
+    const ref = await upload(files, adapter, { prefix: "media" });
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "fileKey") VALUES (?, ?, ?)`, [
+      "00000000-0000-4000-8000-000000000001",
+      JSON.stringify({ ...ref, key: "main/media/other" }),
+      ref.key,
+    ]);
+    await expect(call("createMedia", mk(EDITOR), { ref })).rejects.toThrow(/already in the media library/);
+    const rows = await driver.exec(`SELECT "id" FROM "cms_media"`, []);
+    expect(rows).toHaveLength(1);
+  });
+});
+
+describe("the fileKey backfill", () => {
+  const backfill = cmsMigrations.find((m) => m.id === "cms:2026-11-28-media-file-key")!;
+
+  test("keys the oldest row of each key and leaves an existing duplicate NULL", async () => {
+    const { mk, driver } = await setup();
+    const insert = (id: string, key: string, createdAt: string) =>
+      driver.exec(`INSERT INTO "cms_media" ("id", "file", "createdAt") VALUES (?, ?, ?)`, [
+        id,
+        JSON.stringify({ key, size: 1, contentType: "image/png" }),
+        createdAt,
+      ]);
+    await insert("00000000-0000-4000-8000-00000000000b", "main/media/a", "2026-01-02T00:00:00.000Z");
+    await insert("00000000-0000-4000-8000-00000000000a", "main/media/a", "2026-01-01T00:00:00.000Z");
+    await insert("00000000-0000-4000-8000-00000000000c", "main/media/c", "2026-01-03T00:00:00.000Z");
+    const ctx = { db: mk(EDITOR, true).db, driver, schema: defineSchema({ ...cmsSchema }), partition: "default" };
+    await backfill.up(ctx as never);
+    await backfill.up(ctx as never); // a second pass changes nothing and does not throw
+    const rows = await driver.exec(`SELECT "id", "fileKey" FROM "cms_media" ORDER BY "id"`, []);
+    expect(rows.map((r: any) => [r.id.slice(-1), r.fileKey])).toEqual([
+      ["a", "main/media/a"],
+      ["b", null],
+      ["c", "main/media/c"],
+    ]);
+  });
+
+  test("on a Postgres-shaped store it never tries json_extract, and the ORM walk does the same job", async () => {
+    // A failed statement aborts a Postgres transaction for good, so the SQL path must not even
+    // be attempted there. The driver below refuses any json_extract outright.
+    const { mk, driver } = await setup();
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "createdAt") VALUES (?, ?, ?)`, ["00000000-0000-4000-8000-00000000000a", JSON.stringify({ key: "main/media/a", size: 1, contentType: "image/png" }), "2026-01-01T00:00:00.000Z"]);
+    await driver.exec(`INSERT INTO "cms_media" ("id", "file", "createdAt") VALUES (?, ?, ?)`, ["00000000-0000-4000-8000-00000000000b", JSON.stringify({ key: "main/media/a", size: 1, contentType: "image/png" }), "2026-01-02T00:00:00.000Z"]);
+    const pg = {
+      ...driver,
+      dialect: { ...driver.dialect, placeholder: (n: number) => `$${n}` },
+      exec: (sql: string, params: unknown[]) => {
+        if (/json_extract/.test(sql)) throw new Error("json_extract attempted on a Postgres-shaped store");
+        return driver.exec(sql, params);
+      },
+    };
+    const ctx = { db: mk(EDITOR, true).db, driver: pg, schema: defineSchema({ ...cmsSchema }), partition: "default" };
+    await backfill.up(ctx as never);
+    const rows = await driver.exec(`SELECT "id", "fileKey" FROM "cms_media" ORDER BY "id"`, []);
+    expect(rows.map((r: any) => [r.id.slice(-1), r.fileKey])).toEqual([["a", "main/media/a"], ["b", null]]);
   });
 });
 

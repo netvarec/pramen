@@ -1274,6 +1274,14 @@ export const cmsSchema = {
       filename: indexed(t.text()),
       contentType: indexed(t.text()),
       size: t.int(),
+      // The storage key, projected out of `file` and UNIQUE: what makes "one row per blob" a
+      // database guarantee. `createMedia` checks for a duplicate before inserting, but on D1 the
+      // check and the insert are separate statements, so two registrations of the same upload
+      // that overlap (a retry while the first is still running) could both pass the check and
+      // insert two rows sharing one object; purging either would then delete the other's bytes.
+      // With this index the second insert fails and is answered like any duplicate. Nullable:
+      // rows from before it existed are filled by `cmsMigrations`, and a NULL never collides.
+      fileKey: unique(t.text()),
       alt: t.text(),
       // Soft delete, as on cms_pages. The R2 OBJECT is deliberately kept while a media row
       // is trashed: deleting the bytes would make restore a lie. `purgeMedia` drops both.
@@ -2234,6 +2242,16 @@ interface CmsDb {
 const cdb = (ctx: HandlerContext): CmsDb => ctx.db as unknown as CmsDb;
 
 const notFound = (what: string) => new PramenError(`${what} not found`, 404, "not_found");
+
+/** Whether a storage error is a violation of `cms_media.fileKey`'s unique index, and only that
+ * one, so no other conflict is answered as "already in the library". SQLite's wording (the
+ * DO's, D1's behind a `D1_ERROR:` prefix, bun:sqlite's: "UNIQUE constraint failed:
+ * cms_media.fileKey") and Postgres's ("duplicate key value violates unique constraint", with
+ * the index named after the column), for the `postgresDialect` port. */
+const isFileKeyConflict = (e: unknown): boolean => {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /filekey/i.test(msg) && /UNIQUE constraint failed|duplicate key value violates unique constraint/i.test(msg);
+};
 const asObj = (v: unknown): FieldValues => (v && typeof v === "object" ? (v as FieldValues) : {});
 /**
  * An ISO-8601 UTC instant: the ONE format every timestamp this package writes by hand is
@@ -4362,13 +4380,22 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       };
       // The projection columns go in beside `file`, from the SAME resolved values, never
       // from `input`, which is the client's claim about a blob it has just uploaded.
-      return cdb(ctx).insert("cms_media", {
-        file,
-        filename: file.filename ?? null,
-        contentType: file.contentType ?? null,
-        size: file.size ?? null,
-        alt: input.alt ?? null,
-      });
+      try {
+        return await cdb(ctx).insert("cms_media", {
+          file,
+          filename: file.filename ?? null,
+          contentType: file.contentType ?? null,
+          size: file.size ?? null,
+          fileKey: file.key,
+          alt: input.alt ?? null,
+        });
+      } catch (e) {
+        // A registration of the same key that overlapped this one got its row in first (the
+        // check above is not atomic with this insert on D1): the unique `fileKey` refused the
+        // second row, so this is the same duplicate the check reports, not a 500.
+        if (isFileKeyConflict(e)) throw new BadRequest("this file is already in the media library");
+        throw e;
+      }
     }, {
       ...editor,
       input: (raw): { ref: FileRef; alt?: string } => {
@@ -7182,6 +7209,14 @@ export function createCollectionTasks(collections: readonly CollectionDef[]) {
  * they sort together under a name sort and answer only the `other` type filter. New uploads
  * are unaffected: `createMedia` writes the columns itself.
  */
+/** Whether the store speaks SQLite, where a backfill may try JSON1's `json_extract` and fall
+ * back if it is missing. Decided BEFORE any statement runs, never by catching the failure: a
+ * data migration runs inside `driver.transaction`, and on Postgres (the `postgresDialect`
+ * port) a failed statement aborts that whole transaction, which catching the error does not
+ * bring back, so the fallback would run in a dead transaction and fail the boot. SQLite
+ * rolls back only the failed statement. */
+const sqliteStore = (driver: { dialect: { placeholder(n: number): string } }): boolean => driver.dialect.placeholder(1) === "?";
+
 export const cmsMigrations: readonly DataMigration[] = [
   {
     // Fill the columns `cms_media` grew for sorting and filtering, out of the `file` JSON that
@@ -7193,7 +7228,7 @@ export const cmsMigrations: readonly DataMigration[] = [
       const d = driver.dialect;
       const t = d.id("cms_media");
       const set = (c: string, path: string) => `${d.id(c)} = json_extract(${d.id("file")}, '$.${path}')`;
-      try {
+      if (sqliteStore(driver)) try {
         // One statement for the whole table. `WHERE filename IS NULL` makes it cheap on a
         // store that has nothing to do, and keeps it off rows a later upload already filled.
         await driver.exec(
@@ -7223,6 +7258,55 @@ export const cmsMigrations: readonly DataMigration[] = [
           contentType: typeof ref.contentType === "string" ? ref.contentType : null,
           size: typeof ref.size === "number" ? ref.size : null,
         });
+      }
+    },
+  },
+  {
+    // Fill `cms_media.fileKey` (the unique storage key) for rows registered before it existed.
+    // A store may ALREADY hold two rows for one key (the race the index now prevents): only the
+    // OLDEST row of each key gets it, the others keep NULL, which the unique index allows, so
+    // this can never fail on them (a failing data migration would stop the boot). Those
+    // leftovers are counted in a warning. Purging either row of such a pair still deletes the
+    // shared file, as it always has; that is tracked separately, not fixed here.
+    //
+    // Rows written by an OLDER isolate during the deploy (after this ran, before it was
+    // replaced) keep NULL for good; `createMedia`'s `json_extract` check still guards them.
+    id: "cms:2026-11-28-media-file-key",
+    async up({ db, driver }: MigrationContext<typeof cmsSchema>) {
+      const d = driver.dialect;
+      const t = d.id("cms_media");
+      const id = d.id("id");
+      const fileKey = d.id("fileKey");
+      const key = `json_extract(${d.id("file")}, '$.key')`;
+      // Not SQLite (Postgres): straight to the ORM walk below, see `sqliteStore`.
+      if (sqliteStore(driver)) try {
+        // ONE pass: a window over the key picks the oldest row of each, where a correlated
+        // "oldest row with my key" subquery was O(N²) over an expression no index covers.
+        await driver.exec(
+          `UPDATE ${t} SET ${fileKey} = ${key} WHERE ${fileKey} IS NULL AND ${id} IN (` +
+            `SELECT ${id} FROM (SELECT ${id}, ${key} AS k, ROW_NUMBER() OVER (PARTITION BY ${key} ORDER BY ${d.id("createdAt")}, ${id}) AS rn FROM ${t} WHERE ${key} IS NOT NULL) ` +
+            `WHERE rn = 1 AND k NOT IN (SELECT ${fileKey} FROM ${t} WHERE ${fileKey} IS NOT NULL))`,
+          [],
+        );
+        const [left] = await driver.exec(`SELECT COUNT(*) AS n FROM ${t} WHERE ${fileKey} IS NULL AND ${key} IS NOT NULL`, []);
+        const n = Number(left?.n ?? 0);
+        if (n > 0) console.warn(`pramen/cms: ${n} media row(s) share a storage key with an older row and were left without fileKey. Purging either row of such a pair deletes the shared file.`);
+        return;
+      } catch (e) {
+        // Only a store without JSON1 (see the migration above) falls back. Anything else (a
+        // timeout, a limit) is a real failure: walking the rows one UPDATE at a time after it
+        // would only spend the request's query budget and fail anyway. Only SQLite gets here
+        // (`sqliteStore`), and SQLite words it "no such function".
+        if (!/no such function/i.test(e instanceof Error ? e.message : String(e))) throw e;
+      }
+      const rows = await db.find({ from: "cms_media", where: { fileKey: { isNull: true } }, orderBy: [{ column: "createdAt" }, { column: "id" }] });
+      const taken = new Set((await db.find({ from: "cms_media", where: { fileKey: { isNull: false } }, select: ["fileKey"] })).map((r) => String(r.fileKey)));
+      for (const row of rows) {
+        const file = row.file;
+        const k = file && typeof file === "object" && !Array.isArray(file) ? (file as { key?: unknown }).key : undefined;
+        if (typeof k !== "string" || taken.has(k)) continue;
+        taken.add(k);
+        await db.update("cms_media", String(row.id), { fileKey: k });
       }
     },
   },
