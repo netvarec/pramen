@@ -56,7 +56,7 @@ export function createRoutes(input: CreateRoutesInput, i18n: () => I18n = getI18
         out.push({
           id: `type:${type.slug}`,
           kind: "page",
-          label: () => declaredNewItem(type) ?? t("createMenu.pageOf", { name: type.name, lower: type.name.toLowerCase() }),
+          label: () => declaredNewItem(type) ?? t("createMenu.pageOf", { lower: type.name.toLowerCase() }),
           page: "type",
           params: { slug: type.slug },
           intent: "create",
@@ -73,7 +73,7 @@ export function createRoutes(input: CreateRoutesInput, i18n: () => I18n = getI18
     out.push({
       id: `collection:${def.slug}`,
       kind: "collection",
-      label: () => declaredNewItem(def) ?? t("createMenu.collection", { name: def.label, lower: def.label.toLowerCase() }),
+      label: () => declaredNewItem(def) ?? t("createMenu.collection", { lower: def.label.toLowerCase() }),
       page: "collection",
       params: { slug: def.slug },
       intent: "create",

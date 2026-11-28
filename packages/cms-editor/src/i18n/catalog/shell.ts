@@ -120,11 +120,11 @@ export const en = {
 
   // --- create menu (slots.createMenu): one row per thing the caller can create --------------
   // A type or collection that declares `labels.newItem` ("New article") uses that instead.
-  /** `{name}` is a content type's name, `{lower}` the same lower-cased. */
+  /** `{lower}` is a content type's name, lower-cased. */
   "createMenu.pageOf": "New {lower}",
   /** The pooled page list (one list over every content type). */
   "createMenu.page": "New page",
-  /** `{name}` is a collection's singular label, `{lower}` the same lower-cased. */
+  /** `{lower}` is a collection's singular label, lower-cased. */
   "createMenu.collection": "New {lower}",
   "createMenu.invite": "Invite a user",
 
@@ -202,9 +202,9 @@ export const cs: Translation<typeof en> = {
   "panel.renderNotComponent": "Panel „{slug}“ byl ignorován: „render“ musí být komponenta Reactu, tato je typu {type}.",
 
   // Neutral nouns with the name after them: the names cannot be trusted to decline.
-  "createMenu.pageOf": "Nový obsah: {name}",
+  "createMenu.pageOf": "Nový obsah: {lower}",
   "createMenu.page": "Nový obsah",
-  "createMenu.collection": "Nový záznam: {name}",
+  "createMenu.collection": "Nový záznam: {lower}",
   "createMenu.invite": "Pozvat uživatele",
 
   "api.nonJson": "odpověď není JSON (HTTP {status})",

@@ -65,6 +65,6 @@ describe("createRoutes", () => {
   });
 
   test("labels follow the language at render", () => {
-    expect(summary(base, cs).map((r) => r[5])).toEqual(["New article", "Nový obsah: Event", "Nový záznam: Lecture", "New event", "Pozvat uživatele"]);
+    expect(summary(base, cs).map((r) => r[5])).toEqual(["New article", "Nový obsah: event", "Nový záznam: lecture", "New event", "Pozvat uživatele"]);
   });
 });
