@@ -2331,9 +2331,29 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
   const setView = (next: MediaView) => {
     const search = typeof window === "undefined" ? "" : window.location.search;
     const hash = typeof window === "undefined" ? "" : window.location.hash;
-    router.navigate(`${pathname}${searchWithView(search, next, viewOpts)}${hash}`, { replace: true });
+    // `resetScroll: false`: buzola scrolls to the top on every navigation by default, and a
+    // chip pressed under the condensed header must not jump the page back up to the artwork.
+    router.navigate(`${pathname}${searchWithView(search, next, viewOpts)}${hash}`, { replace: true, resetScroll: false });
   };
   const setKind = (k: MediaKind | null) => setView(k ?? "all");
+  // The overview's props, built ONCE per api/capability: a slot that lists them in an effect's
+  // deps (as `exhaustive-deps` tells it to) would otherwise refetch every strip and count on
+  // each re-render of this screen, so `revision` is the only thing that changes when the
+  // library does. `setView` is read through a ref because it closes over the current URL.
+  const setViewRef = useRef(setView);
+  setViewRef.current = setView;
+  const overviewProps = useMemo(
+    () => ({
+      recent: (k: MediaKind | null, limit: number) => api.listMedia({ limit, offset: 0, sort: "newest", kind: k ?? undefined }),
+      ...(counts ? { count: (k: MediaKind | null) => api.countMedia(k ?? undefined) } : {}),
+      url: (m: Media) => api.resolve(`/media/${m.file.key}`),
+      onKind: (k: MediaKind | null) => setViewRef.current(k ?? "all"),
+      onOpen: (id: string) => {
+        api.getMedia(id).then((m) => { if (m) setSelected(m); }).catch((e) => onError(errMsg(e)));
+      },
+    }),
+    [api, counts, onError],
+  );
   // Bumped whenever the library changes under the overview (upload, import, trash, restore),
   // which is its cue to refetch (`MediaOverviewProps.revision`).
   const [revision, setRevision] = useState(0);
@@ -2481,8 +2501,10 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
         {showFilters && MEDIA_KINDS_SHAPE === "tabs" ? (
           <SectionTabs
             className="mb-3"
+            // The overview is SectionTabs' own "reset/overview destination": it stays pinned at
+            // the start of the row while the kinds scroll sideways on a phone.
+            {...(overview ? { resetContent: overview.label(), isResetSelected: onOverview, onReset: () => setView("overview") } : {})}
             tabs={[
-              ...(overview ? [{ key: "overview", label: overview.label() }] : []),
               { key: "all", label: t("media.kind.all") },
               ...MEDIA_KINDS.map((k) => ({ key: k, label: t(MEDIA_KIND_KEYS[k]) })),
             ]}
@@ -2552,8 +2574,11 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
                     everything, said once, on the side that has the state. The overview, when the
                     deployment has one, comes first. `mediaKinds: "tabs"` draws the same entries as
                     podoba's SectionTabs, on the row above (see there). */}
+                {/* With an overview the chips take the first line of the toolbar for themselves:
+                    the overview hides search, order and tags, and chips that followed them would
+                    jump left (and up a line on a phone) under the finger that pressed one. */}
                 {MEDIA_KINDS_SHAPE === "tabs" ? null : (
-                  <div className="flex flex-wrap items-center gap-1">
+                  <div className={overview ? "order-first flex basis-full flex-wrap items-center gap-1" : "flex flex-wrap items-center gap-1"}>
                     {overview ? <FilterChip active={onOverview} onPress={() => setView("overview")}>{overview.label()}</FilterChip> : null}
                     <FilterChip active={view === "all"} onPress={() => setKind(null)}>{t("media.kind.all")}</FilterChip>
                     {MEDIA_KINDS.map((k) => (
@@ -2568,14 +2593,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
           </div>
         ) : null}
         {onOverview && overview ? (
-          <overview.Component
-            recent={(k, limit) => api.listMedia({ limit, offset: 0, sort: "newest", kind: k ?? undefined })}
-            {...(counts ? { count: (k: MediaKind | null) => api.countMedia(k ?? undefined) } : {})}
-            url={(m) => api.resolve(`/media/${m.file.key}`)}
-            onKind={(k) => setKind(k)}
-            onOpen={(id) => { api.getMedia(id).then((m) => { if (m) setSelected(m); }).catch((e) => onError(errMsg(e))); }}
-            revision={revision}
-          />
+          <overview.Component {...overviewProps} revision={revision} />
         ) : list.phase === "failed" ? (
           <LoadFailed onRetry={list.reload} />
         ) : list.phase === "loading" && media.length === 0 ? (
@@ -2647,6 +2665,8 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
                 // Patched in place, except under a SEARCH: it matches the alt text too, so the
                 // edit can move the file out of (or into) what is on screen.
                 if (search) list.reload(); else list.patch((prev) => prev.map((x) => (x.id === saved.id ? saved : x)));
+                // An overview tile shows the alt text too.
+                bump();
               },
               onTrashed: (id) => {
                 setSelected(null);

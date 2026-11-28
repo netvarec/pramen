@@ -101,6 +101,12 @@ export interface AdminRuntimeConfig {
    */
   hideControls?: ("mediaSearch" | "mediaFilters" | "relationSearch")[];
   /**
+   * How the media library's kind control is drawn: `"chips"` (the default, beside the other
+   * filters) or `"tabs"` (podoba `SectionTabs` on a row of its own). Same views either way. It
+   * needs the kind control shown: with `hideControls: ["mediaFilters"]` there is none to draw.
+   */
+  mediaKinds?: "chips" | "tabs";
+  /**
    * Options of the `topbar` layout. `crumb: false` drops the open record's name beside the
    * brand, for a deployment whose detail screens name their record in their own header.
    * Default `{ crumb: true }`; ignored by the sidebar layout.

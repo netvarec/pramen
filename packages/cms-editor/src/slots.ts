@@ -314,7 +314,8 @@ export interface MediaOverviewProps {
   onKind(kind: MediaKind | null): void;
   /** Open one file's detail, as a tile in the grid does. */
   onOpen(mediaId: string): void;
-  /** Bumped after an upload, an import, a trash or a restore: refetch when it changes. */
+  /** Bumped after an upload, an import, a trash, a restore or a saved alt text: refetch when it
+   * changes. The other props stay the same functions between bumps. */
   revision: number;
 }
 
