@@ -118,6 +118,16 @@ export const en = {
   /** `{type}` is a JavaScript `typeof` answer ("string", "undefined", …). */
   "panel.renderNotComponent": "The '{slug}' panel was ignored: 'render' must be a React component, and this one is of type {type}.",
 
+  // --- create menu (slots.createMenu): one row per thing the caller can create --------------
+  // A type or collection that declares `labels.newItem` ("New article") uses that instead.
+  /** `{name}` is a content type's name, `{lower}` the same lower-cased. */
+  "createMenu.pageOf": "New {lower}",
+  /** The pooled page list (one list over every content type). */
+  "createMenu.page": "New page",
+  /** `{name}` is a collection's singular label, `{lower}` the same lower-cased. */
+  "createMenu.collection": "New {lower}",
+  "createMenu.invite": "Invite a user",
+
   // --- api: transport errors shown in the banner --------------------------------------------
   /** `{status}` is the HTTP status code. */
   "api.nonJson": "non-JSON response (HTTP {status})",
@@ -190,6 +200,12 @@ export const cs: Translation<typeof en> = {
   "panel.contract.stale": "Panel „{slug}“ byl sestaven proti kontraktu runtime panelů {stated}, tento editor ale implementuje {implemented}. Sestavte balíček znovu proti @pramen/cms-editor, který tato administrace používá (React {react}), a ve volání registerPanel() nastavte `contract: {implemented}`.",
   "panel.contract.ahead": "Panel „{slug}“ byl sestaven proti kontraktu runtime panelů {stated}, tento editor ale implementuje {implemented}. Aktualizujte @pramen/cms-editor (i shell, který ho servíruje) na verzi s kontraktem {stated}, nebo panel sestavte znovu proti této verzi.",
   "panel.renderNotComponent": "Panel „{slug}“ byl ignorován: „render“ musí být komponenta Reactu, tato je typu {type}.",
+
+  // Neutral nouns with the name after them: the names cannot be trusted to decline.
+  "createMenu.pageOf": "Nový obsah: {name}",
+  "createMenu.page": "Nový obsah",
+  "createMenu.collection": "Nový záznam: {name}",
+  "createMenu.invite": "Pozvat uživatele",
 
   "api.nonJson": "odpověď není JSON (HTTP {status})",
   "api.requestFailed": "požadavek selhal (HTTP {status})",

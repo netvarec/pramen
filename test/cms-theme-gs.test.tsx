@@ -469,7 +469,7 @@ describe("gsEditor", () => {
   });
 
   test("a slot the theme leaves alone takes the project's module as it is", () => {
-    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "mediaUpload"]);
+    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "createMenu"]);
     expect(gsEditor({ slots: { mediaSources: "/project/src/admin/media-sources.ts" } }).slots.mediaSources).toBe("/project/src/admin/media-sources.ts");
     expect(gsEditor({ slots: { mediaSources: false } }).slots.mediaSources).toBeUndefined();
   });

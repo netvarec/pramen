@@ -7,6 +7,7 @@ import { createPage, useNavigate, useRouter } from "@buzola/router";
 import { useApp } from "../app-context";
 import { homeLanding, PageList, pagesHidden } from "../components";
 import { HomeScreen } from "../home-screen";
+import { useOpenCreateMenu } from "../create-menu-context";
 import { withIntent } from "../intents";
 import type { EditorPage } from "../slots";
 
@@ -16,6 +17,7 @@ export default createPage()
     const { api, setError, collections, adminPages, contentTypes, cms, isAdmin } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
+    const openCreateMenu = useOpenCreateMenu();
 
     const landing = homeLanding({ hidePages: pagesHidden(), collections, contentTypes, cms });
     // buzola's `navigate` is typed off the generated page map, and `EditorPage` is the same set
@@ -46,6 +48,7 @@ export default createPage()
         href={(page, params, opts) => (opts?.intent ? withIntent(router.buildPagePath(page, params), opts.intent) : router.buildPagePath(page, params))}
         navigate={(page, params) => go(page, params)}
         onError={setError}
+        {...(openCreateMenu ? { openCreateMenu } : {})}
       />
     );
   });

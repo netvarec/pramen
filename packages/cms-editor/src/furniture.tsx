@@ -21,6 +21,7 @@ import { rich } from "./i18n/rich";
 import { LoadFailed, nullableSummary, rowLabel } from "./list-state";
 import { useCrumb } from "./breadcrumb";
 import { PageHeader } from "./page-header";
+import { withCreateMenu } from "./create-menu-context";
 import type { CollectionMeta, Menu, MenuItem, MenuItemKind, Page, Redirect, RichTextDoc, Taxonomy, Term, Widget, WidgetArea } from "./types";
 import { MAX_MENU_DEPTH, REDIRECT_STATUSES, TAXONOMY_TARGET_KEYS, TAXONOMY_TARGETS } from "./types";
 import type { TaxonomyTarget } from "./types";
@@ -64,7 +65,7 @@ function DetailPending({ failed, onRetry }: { failed: boolean; onRetry: () => vo
 /** The site-furniture screens' header. `Head` stays as the local name the four call sites
  * below already use; it is the same component, at the same scale, as every other screen.
  * see the note in `page-header.tsx` about why the smaller variant went away. */
-const Head = PageHeader;
+const Head = withCreateMenu(PageHeader);
 
 function Saved() {
   const { t } = useI18n();

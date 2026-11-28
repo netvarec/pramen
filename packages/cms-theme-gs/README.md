@@ -20,6 +20,8 @@ editor's public seams only:
   deployment's own external stores, not a look. Pass yours through `gsEditor({ slots: { mediaSources } })`;
   on Media its actions land in the upload hub next to the upload button. `mediaOverview` is not
   themed yet, so Media opens on the grid until the theme's own overview lands (or you pass yours).
+  Nor are `mediaUpload` (files upload at once, as without a theme) and `createMenu` (no create
+  menu until the theme's own one lands, or you pass yours).
 - **A stylesheet** (`@pramen/cms-theme-gs/theme.css`) your own Tailwind entry imports.
 - **A build helper** (`gsEditor()`) that returns the theme's `buildEditor` options, and the
   **recommended shell settings** (`gsAdmin`) for `pramenCms({ admin })`.
