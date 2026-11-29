@@ -2234,6 +2234,9 @@ interface CmsDb {
      * column is a 403), so it is safe to build one from caller input. */
     select?: readonly string[];
   }): Promise<Array<Record<string, unknown>>>;
+  /** How many rows the caller's read scope admits under `where` (`Db.count`): the set `find`
+   * would return, uncapped. */
+  count(spec: { from: string; where?: Record<string, unknown> }): Promise<number>;
   insert(table: string, values: Record<string, unknown>): Promise<Record<string, unknown>>;
   update(table: string, id: string, patch: Record<string, unknown>): Promise<Record<string, unknown> | undefined>;
   delete(table: string, id: string): Promise<boolean>;
@@ -3209,6 +3212,40 @@ export type PageStatus = (typeof PAGE_STATUSES)[number];
  * There are five; the cap is what keeps a long list a clean 400 rather than a D1 500 once
  * each entry is bound as its own parameter (D1 allows about 100 per statement). */
 export const PAGE_STATUS_FILTER_MAX = 16;
+
+/** The `contentType` / `status` filter `listPages` and `countPages` share, validated. SPREADS
+ * the raw object (a host scope may read `$input(...)` off it); the caller checks its own keys. */
+function parsePageFilter(o: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...o };
+  if (o.contentType === undefined || o.contentType === null) delete out.contentType;
+  else if (typeof o.contentType !== "string") throw new BadRequest("contentType must be a string");
+  if (o.status === undefined || o.status === null) delete out.status;
+  else if (typeof o.status !== "string" && !(Array.isArray(o.status) && o.status.every((s) => typeof s === "string"))) {
+    throw new BadRequest("status must be a string or an array of strings");
+  } else if (Array.isArray(o.status)) {
+    const unique = [...new Set(o.status as string[])];
+    if (unique.length > PAGE_STATUS_FILTER_MAX) throw new BadRequest(`status may name at most ${PAGE_STATUS_FILTER_MAX} values`);
+    out.status = unique;
+  }
+  return out;
+}
+
+/** The `where` of that filter, `undefined` for none, or `null` when it can match nothing (an
+ * empty status list), so the caller answers without a query. ONE query either way: `type`
+ * traverses the belongsTo the schema declares, so the slug is resolved by a subquery, an
+ * unknown slug matches nothing, and a policy set that grants cms_pages but not the types
+ * table does not throw (a hand-rolled lookup there would). */
+function pageListWhere(input: { contentType?: string; status?: string | string[] } | undefined): Record<string, unknown> | undefined | null {
+  const where: Record<string, unknown> = {};
+  if (input?.contentType !== undefined) where.type = { slug: input.contentType };
+  if (input?.status !== undefined) {
+    // An empty `in` would compile to SQL that matches nothing, which is the rule, but say so
+    // here rather than lean on how the engine renders `IN ()`.
+    if (Array.isArray(input.status) && input.status.length === 0) return null;
+    where.status = Array.isArray(input.status) ? { in: input.status } : input.status;
+  }
+  return Object.keys(where).length ? where : undefined;
+}
 
 export interface CmsHandlerOpts {
   /** Roles permitted to call the editor mutations (also enforced by the ACL). Default
@@ -4414,6 +4451,29 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       },
     }),
 
+    /** How many files the library holds, of one kind or of every kind (docs/decisions/0001,
+     * X2). An aggregate under the caller's read scope, which hides the trash, with the SAME
+     * kind rule `listMedia` filters by, so a number always matches the grid it labels. Paging
+     * `listMedia` to count would stop at its cap of 200. */
+    countMedia: query(async (ctx, input: { kind?: MediaKind }) => {
+      // Cost: each call is one scan (a kind is a case-insensitive `LIKE`, which cannot use the
+      // `contentType` index), so an overview showing every kind pays six, and on D1 each is
+      // billed as rows read. Fine at library sizes; if it ever is not, one `groupBy:
+      // "contentType"` count bucketed in JS would do it, with a test pinning that JS rule to
+      // `mediaKindWhere`.
+      return cdb(ctx).count({ from: "cms_media", where: mediaKindWhere(input?.kind) });
+    }, {
+      ...viewer,
+      // An unknown kind is a 400 here, not "all": a count labelled with a kind it did not
+      // apply would be a wrong number on screen, where `listMedia` falling back shows a grid.
+      input: (raw): { kind?: MediaKind } => {
+        const o = asObj(raw);
+        if (o.kind === undefined || o.kind === null) return {};
+        if (typeof o.kind !== "string" || !(MEDIA_KINDS as readonly string[]).includes(o.kind)) throw new BadRequest(`kind must be one of ${MEDIA_KINDS.join(", ")}`);
+        return { kind: o.kind as MediaKind };
+      },
+    }),
+
     listMedia: query((ctx, input: { limit?: number; offset?: number; sort?: MediaSort; kind?: MediaKind; q?: string; term?: string }) => {
       const limit = Math.min(Math.max(Math.trunc(Number(input?.limit ?? 50)) || 50, 1), 200);
       const offset = Math.max(Math.trunc(Number(input?.offset ?? 0)) || 0, 0);
@@ -4680,22 +4740,12 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
      * in the CMS, and on the D1 store every unasked-for column crosses RPC. */
     listPages: query(
       async (ctx, input: { contentType?: string; status?: string | string[]; limit?: number; offset?: number; select?: string[] }) => {
-        // ONE query, not two: `where` traverses the `type` belongsTo the schema already
-        // declares, so the slug is resolved by a subquery. That also gives the unknown-slug
-        // invariant for free (an empty subquery matches nothing) and, unlike a hand-rolled
-        // lookup in cms_content_types, does not THROW for a policy set that grants cms_pages
-        // but not the types table.
-        const where: Record<string, unknown> = {};
-        if (input?.contentType !== undefined) where.type = { slug: input.contentType };
-        if (input?.status !== undefined) {
-          // An empty `in` would compile to SQL that matches nothing, which is the rule, but
-          // say so here rather than lean on how the engine renders `IN ()`.
-          if (Array.isArray(input.status) && input.status.length === 0) return [];
-          where.status = Array.isArray(input.status) ? { in: input.status } : input.status;
-        }
+        // See `pageListWhere`: one query, the slug resolved by a subquery.
+        const where = pageListWhere(input);
+        if (where === null) return [];
         return cdb(ctx).find({
           from: "cms_pages",
-          where: Object.keys(where).length ? where : undefined,
+          where,
           orderBy: { column: "createdAt", dir: "desc" },
           limit: Math.min(input?.limit ?? PAGE_LIST_LIMIT, PAGE_LIST_MAX_LIMIT),
           offset: input?.offset ?? 0,
@@ -4711,17 +4761,7 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
         // grew a parser.
         input: (raw): { contentType?: string; status?: string | string[]; limit?: number; offset?: number; select?: string[] } => {
           const o = asObj(raw);
-          const out: Record<string, unknown> = { ...o };
-          if (o.contentType === undefined || o.contentType === null) delete out.contentType;
-          else if (typeof o.contentType !== "string") throw new BadRequest("contentType must be a string");
-          if (o.status === undefined || o.status === null) delete out.status;
-          else if (typeof o.status !== "string" && !(Array.isArray(o.status) && o.status.every((s) => typeof s === "string"))) {
-            throw new BadRequest("status must be a string or an array of strings");
-          } else if (Array.isArray(o.status)) {
-            const unique = [...new Set(o.status as string[])];
-            if (unique.length > PAGE_STATUS_FILTER_MAX) throw new BadRequest(`status may name at most ${PAGE_STATUS_FILTER_MAX} values`);
-            out.status = unique;
-          }
+          const out = parsePageFilter(o);
           for (const k of ["limit", "offset"] as const) {
             if (o[k] === undefined || o[k] === null) { delete out[k]; continue; }
             if (typeof o[k] !== "number" || !Number.isInteger(o[k]) || (o[k] as number) < 0) throw new BadRequest(`${k} must be a non-negative integer`);
@@ -4731,6 +4771,20 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
           return out as never;
         },
       },
+    ),
+
+    /** How many pages `listPages` would list for the same `contentType` / `status`, without
+     * its cap (docs/decisions/0001, X2): a count taken by paging a capped list is the cap. Same
+     * filter, same read scope (so the trash is never counted), one aggregate. */
+    countPages: query(
+      async (ctx, input: { contentType?: string; status?: string | string[] }) => {
+        const where = pageListWhere(input);
+        if (where === null) return 0;
+        return cdb(ctx).count({ from: "cms_pages", where });
+      },
+      // Spread like `listPages`' parser and for the same reason: a host scope may read
+      // `$input(...)` off the raw object.
+      { ...viewer, input: (raw): { contentType?: string; status?: string | string[] } => parsePageFilter(asObj(raw)) as never },
     ),
 
     /** One page by id, for the editor opening `/pages/:id` directly. Resolving that id
@@ -5169,6 +5223,9 @@ export function createCmsHandlers(opts: CmsHandlerOpts = {}) {
       // Absent ⇒ the detail panel offers Preview (a plain link to /media/<key>, which every
       // version has) and no Download.
       mediaDownload: true as const,
+      // `countMedia` and `countPages` exist (docs/decisions/0001, X2). Absent on an older
+      // server ⇒ the editor shows no counts rather than one taken from a capped list.
+      counts: true as const,
       // PER-CALLER, unlike everything else here. `viewer` is `editorRoles ∪ reviewerRoles`,
       // so a reviewer-only session reaches this handler and every read handler, but every
       // WRITE is `editorRoles`. Without this the editor renders the authoring surfaces

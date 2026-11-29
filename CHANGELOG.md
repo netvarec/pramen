@@ -28,6 +28,12 @@ there are no backward-compatibility guarantees yet.
   slots is a build error. `@pramen/cms-theme-gs` keeps its frame, and steps it aside when a
   project brings its own `mediaFile`. A reviewer-only session no longer sees Save and Delete on
   a file. `Media.file.filename` is typed `string | null`, as the server stores it.
+- **`countMedia({ kind? })` and `countPages({ contentType?, status? })` (`@pramen/cms`;
+  docs/decisions/0001, X2).** How many files or pages the matching list holds, as one aggregate
+  under the caller's read scope (so the trash is never counted), with the same filter as
+  `listMedia` / `listPages`, so a number always matches the list it labels. Paging a list to
+  count it stopped at its cap. Viewer-gated like the lists. An unknown `kind` is a 400 rather
+  than a count of everything. Declared as `listCmsCapabilities().counts`.
 
 ### Fixed
 
