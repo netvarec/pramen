@@ -132,6 +132,16 @@ function Browser({ call, mode, onDone, onCancel }: MediaSourceProps) {
 }
 export const mediaSources: readonly MediaSource[] = [{ id: "dam", label: "theme-slot-media-source", Browser }];
 `],
+  mediaOverview: ["media-overview.tsx", `import type { MediaOverviewProps, MediaOverviewSlot } from "@pramen/cms-editor/slots";
+import { useEffect, useState } from "react";
+function Overview({ recent, count, url, onKind, onOpen, revision }: MediaOverviewProps) {
+  const [files, setFiles] = useState<{ id: string; src: string }[]>([]);
+  const [n, setN] = useState<number | null>(null);
+  useEffect(() => { void recent("image", 4).then((m) => setFiles(m.map((x) => ({ id: x.id, src: url(x) })))); void count?.(null).then(setN); }, [revision]);
+  return <section data-theme-slot="mediaOverview">{n}<button onClick={() => onKind("image")}>i</button><button onClick={() => onKind(null)}>a</button>{files.map((f) => <img key={f.id} src={f.src} alt="" onClick={() => onOpen(f.id)} />)}</section>;
+}
+export const mediaOverview: MediaOverviewSlot | null = { label: () => "theme-slot-media-overview", Component: Overview };
+`],
   nav: ["nav.ts", `import { EDITOR_PAGES, type NavHooks } from "@pramen/cms-editor/slots";
 export const navHooks: NavHooks = {
   transformNav: ({ sections, active }) => ({ sections: sections.map((s) => ({ ...s, label: "theme-slot-nav:" + s.label })), active }),
@@ -241,7 +251,7 @@ describe("buildEditor", () => {
     // The positive control for every "module is gone" assertion below and in the mediaFile
     // case: the default `mediaFile` IS linked here, so the path-comment format is pinned.
     expect(js).toContain("cms-editor/src/media-file.tsx\n");
-    for (const marker of ["pageHeader", "home", "detailHeader", "mediaDetail", "mediaGrid", "mediaLibraryEmpty", "account", "mediaSources"]) {
+    for (const marker of ["pageHeader", "home", "detailHeader", "mediaDetail", "mediaGrid", "mediaLibraryEmpty", "account", "mediaSources", "mediaOverview"]) {
       expect(js, marker).toContain(`"data-theme-slot": "${marker}"`);
     }
     expect(js).toContain("theme-slot-nav:");
@@ -250,7 +260,7 @@ describe("buildEditor", () => {
     // And the defaults are GONE, which is what shows the slot replaced rather than joined.
     // An unminified bundle opens each module with a `// <path>` comment, so a default that was
     // still linked for some importer would still be named here.
-    for (const file of ["page-header.tsx", "home-screen.tsx", "detail-header.tsx", "media-detail.tsx", "media-grid.tsx", "nav-hooks.ts", "account-menu.tsx", "media-sources.ts"]) {
+    for (const file of ["page-header.tsx", "home-screen.tsx", "detail-header.tsx", "media-detail.tsx", "media-grid.tsx", "nav-hooks.ts", "account-menu.tsx", "media-sources.ts", "media-overview.tsx"]) {
       expect(js, file).not.toContain(`cms-editor/src/${file}\n`);
     }
     expect(js).not.toContain("useCondensed");

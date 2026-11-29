@@ -380,6 +380,7 @@ declared against the same type, so a contract that changes is a compile error on
 | `nav` | hooks over the nav and the account menu, for both chromes | `navHooks` | `NavHooks` |
 | `account` | the avatar at the end of the chrome and the menu it opens, in both chromes; it is handed the theme, Settings and sign-out, and `me.profile` (`name`, an https `picture`) when the session signed in through OIDC | `AccountMenu` | `AccountMenuProps` |
 | `mediaSources` | where files can come from besides an upload (a DAM, another product's assets): a tab per source in a media field's picker, and an action per source beside Upload on the Media screen | `mediaSources` (a `readonly MediaSource[]`) | `MediaSource`, `MediaSourceProps` |
+| `mediaOverview` | the Media screen's first view, before a kind is chosen (counts, the newest files per kind): the first entry of the kind control and the default `?view=`. Handed `recent`, `count` (only when the server declares `counts`), `url`, `onKind`, `onOpen` and a `revision` to refetch on. Default `null`: Media opens on the grid. Needs the kind control shown (not `hideControls: ["mediaFilters"]`) | `mediaOverview` (`{ label(), Component }`, or `null`) | `MediaOverviewSlot`, `MediaOverviewProps` |
 
 ```ts
 await buildEditor({
@@ -559,6 +560,7 @@ through `@pramen/cms-editor/i18n`, and exports its nav and dashboard as pieces a
 | the header recoloured, unpanelled, or in your own face | `admin: { pageHeader }`, runtime config, no build |
 | the wordmark, the tab title, the nav shape | `admin: { brand }`, `admin: { layout }` |
 | search or filters off | `admin: { hideControls }` |
+| the media kinds as tabs rather than chips | `admin: { mediaKinds: "tabs" }` |
 | an extra row in the account menu | `admin: { accountMenu }` |
 | a whole screen of your own | `adminPage()` or `adminPanel()`, no build either |
 | your design system's own **component** in one of the places above | `slots` |

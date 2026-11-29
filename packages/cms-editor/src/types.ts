@@ -270,6 +270,9 @@ export interface CmsCapabilities {
    * ORIGINAL FILENAME needs the signed attachment url, and a Download button on a server
    * without it is a button that always errors. Absent ⇒ Preview only. */
   mediaDownload: boolean;
+  /** The server has `countMedia` and `countPages` (docs/decisions/0001, X2). Absent ⇒ no
+   * count is shown, rather than one taken from a capped list. */
+  counts: boolean;
   /** Which self-service account forms Settings offers, and where the account is managed
    * when that is elsewhere (an identity provider). Declared by the deployment
    * (`createCmsHandlers({ account })`): a provider-only deployment refuses both forms, and
@@ -325,6 +328,7 @@ export const DEFAULT_CAPABILITIES: CmsCapabilities = {
   typeDeletion: false,
   mediaTerms: false,
   mediaDownload: false,
+  counts: false,
   // Fails OPEN, unlike its neighbours. An older server sends no `canEdit`, and hiding
   // every authoring control from a real editor is unrecoverable from inside the editor;
   // showing one that 403s is a legible error with a way forward. The server is the

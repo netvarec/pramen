@@ -68,3 +68,26 @@ export const HIDDEN_CONTROLS: ReadonlySet<EditorControl> = resolveHiddenControls
 export function controlShown(control: EditorControl): boolean {
   return !HIDDEN_CONTROLS.has(control);
 }
+
+/**
+ * How the media library's kind control is drawn (`mediaKinds`, docs/decisions/0001, X2):
+ * `"chips"` (the default, a row of filter chips beside the other filters) or `"tabs"` (podoba
+ * `SectionTabs` in the same place). The same views either way; only the shape differs. An
+ * unknown value is warned about and falls back to chips, like `hideControls`.
+ */
+export type MediaKindsShape = "chips" | "tabs";
+
+export function resolveMediaKinds(value: unknown): MediaKindsShape {
+  if (value === undefined || value === null || value === "chips") return "chips";
+  if (value === "tabs") return "tabs";
+  console.warn(`pramen/cms-editor: ignoring \`mediaKinds\` ${JSON.stringify(value)}; expected "chips" or "tabs".`);
+  return "chips";
+}
+
+/** The global the host's shell writes, for `mediaKinds`. */
+export interface MediaKindsHost {
+  PRAMEN_CMS_EDITOR?: { mediaKinds?: unknown };
+}
+
+/** The kind control's shape for THIS page load. */
+export const MEDIA_KINDS_SHAPE: MediaKindsShape = resolveMediaKinds((globalThis as MediaKindsHost).PRAMEN_CMS_EDITOR?.mediaKinds);

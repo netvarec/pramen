@@ -70,6 +70,9 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  *   editor puts each one beside the library in a media field's picker (a tab) and beside Upload
  *   on the Media screen (an action opening a dialog). Content, not a look, so a theme leaves it
  *   to the deployment. Imported by two files, `fields.tsx` and `components.tsx`, both in `src`.
+ * - `mediaOverview`: the Media screen's first view, before a kind is chosen (`MediaOverviewSlot`:
+ *   a label and a component, `MediaOverviewProps`), e.g. counts and the newest files per kind.
+ *   Default `null`: the screen opens on the grid.
  *
  * What is deliberately NOT here:
  *
@@ -104,6 +107,9 @@ export const EDITOR_SLOTS = {
   account: { specifier: "./account-menu", from: "src" },
   /** Where files can come from besides an upload. Export `mediaSources`. */
   mediaSources: { specifier: "./media-sources", from: "src" },
+  /** The Media screen's content before a kind is chosen. Export `mediaOverview` (`null` by
+   * default: the screen opens on the grid). */
+  mediaOverview: { specifier: "./media-overview", from: "src" },
 } as const;
 
 export type EditorSlot = keyof typeof EDITOR_SLOTS;

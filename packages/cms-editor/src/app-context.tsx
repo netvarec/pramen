@@ -66,6 +66,8 @@ declare global {
       /** Optional list controls this deployment turns off: `"mediaSearch"`, `"mediaFilters"`,
        * `"relationSearch"`. See `controls.ts`. */
       hideControls?: unknown;
+      /** The media library's kind control: `"chips"` (default) or `"tabs"`. See `controls.ts`. */
+      mediaKinds?: unknown;
       /** Topbar chrome options, e.g. `{ crumb: false }`. See `resolveTopbarOptions` in `chrome.ts`. */
       topbar?: unknown;
     };
