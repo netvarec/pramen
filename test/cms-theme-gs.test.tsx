@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { configureI18n } from "@pramen/cms-editor/i18n";
-import type { CreateDestination, HomeScreenProps, NavContext, NavSection } from "@pramen/cms-editor/slots";
+import type { CreateDestination, HomeScreenProps, Media, NavContext, NavSection } from "@pramen/cms-editor/slots";
 import { buildNav, navSections } from "../packages/cms-editor/src/nav";
 import { DEFAULT_CAPABILITIES, type AdminPageMeta, type ContentType, type RpcInput } from "../packages/cms-editor/src/types";
 import { EDITOR_SLOTS } from "../packages/cms-editor/src/build-editor";
@@ -27,6 +27,7 @@ import { createHomeScreen, HomeScreen } from "../packages/cms-theme-gs/src/home"
 import { MediaGrid, MediaLibraryEmpty } from "../packages/cms-theme-gs/src/media-grid";
 import { composeNav, gsAccountMenu, gsNavHooks, gsTransformNav, navHooks, type NavStep } from "../packages/cms-theme-gs/src/nav";
 import { PageHeader } from "../packages/cms-theme-gs/src/page-header";
+import { kindFooter, mediaOverview, OVERVIEW_KINDS, summaryFile, summaryTitle } from "../packages/cms-theme-gs/src/media-overview";
 import { CreateMenuBody, createGroup } from "../packages/cms-theme-gs/src/create-menu";
 import { formatSize, pendingOf, UploadList, type UploadItem } from "../packages/cms-theme-gs/src/media-upload";
 
@@ -542,6 +543,38 @@ describe("the upload dialog", () => {
   });
 });
 
+describe("the media summary", () => {
+  const media = (over: Partial<Media> = {}): Media => ({ id: "m1", file: { key: "main/media/a.png", contentType: "image/png", filename: "a.png" }, ...over });
+
+  test("the slot carries its label, in the editor's language", () => {
+    expect(mediaOverview.label()).toBe("Souhrn");
+    expect(OVERVIEW_KINDS).toEqual(["image", "video", "audio", "document"]);
+  });
+
+  test("the summary says a number only when the server counted, and agrees with it in Czech", () => {
+    expect(renderToStaticMarkup(<>{summaryTitle(null)}</>)).not.toMatch(/\d/);
+    expect(renderToStaticMarkup(<>{summaryTitle(3)}</>)).toContain("Ve vaší knihovně jsou");
+    expect(renderToStaticMarkup(<>{summaryTitle(3)}</>)).toContain("soubory");
+    expect(renderToStaticMarkup(<>{summaryTitle(12)}</>)).toContain("souborů");
+    expect(renderToStaticMarkup(<>{summaryTitle(0)}</>)).toContain("první soubory");
+  });
+
+  test("a kind's footer counts the others only from the server's count", () => {
+    expect(kindFooter(1, false, 5)).toBe("4 další soubory");
+    expect(kindFooter(1, false, 1)).toBe("Žádné další soubory");
+    expect(kindFooter(2, true, null)).toBe("K dispozici jsou další soubory");
+    expect(kindFooter(1, false, null)).toBe("Žádné další soubory");
+    expect(kindFooter(0, false, 0)).toBe("");
+  });
+
+  test("a file is named by its alt text, else its filename, else its id", () => {
+    const url = (m: Media) => `/media/${m.file.key}`;
+    expect(summaryFile(media({ alt: " Hřiště " }), url)).toEqual({ name: "Hřiště", src: "/media/main/media/a.png", contentType: "image/png", filename: "a.png" });
+    expect(summaryFile(media(), url).name).toBe("a.png");
+    expect(summaryFile(media({ file: { key: "k" } }), url)).toEqual({ name: "m1", src: "/media/k" });
+  });
+});
+
 describe("media", () => {
   test("the grid renders every tile with its name and size, and a non-image by its extension", () => {
     const tile = { id: "m1", filename: "report.pdf", size: 1024, sizeLabel: "1 KB", ext: "PDF", contentType: "application/pdf", src: null, alt: "", selected: false, onOpen: () => {} };
@@ -571,7 +604,7 @@ describe("gsEditor", () => {
   });
 
   test("a slot the theme leaves alone takes the project's module as it is", () => {
-    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "typeOverview"]);
+    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "typeOverview"]);
     expect(gsEditor({ slots: { mediaSources: "/project/src/admin/media-sources.ts" } }).slots.mediaSources).toBe("/project/src/admin/media-sources.ts");
     expect(gsEditor({ slots: { mediaSources: false } }).slots.mediaSources).toBeUndefined();
   });
@@ -606,7 +639,7 @@ describe("gsEditor", () => {
     }
   });
 
-  test("the recommended admin config is the topbar with the search and filter controls off", () => {
-    expect(gsAdmin).toEqual({ layout: "topbar", hideControls: ["mediaSearch", "mediaFilters", "relationSearch"] });
+  test("the recommended admin config is the topbar, no search fields, and the media kinds as tabs (which carry the summary)", () => {
+    expect(gsAdmin).toEqual({ layout: "topbar", hideControls: ["mediaSearch", "relationSearch"], mediaKinds: "tabs" });
   });
 });

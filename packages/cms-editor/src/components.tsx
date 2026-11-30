@@ -2650,7 +2650,11 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
           </div>
         ) : null}
         {onOverview && overview ? (
-          <overview.Component {...overviewProps} revision={revision} />
+          // Keyed on whether the server counts: `count` arrives with the capabilities, which a
+          // direct load of Media renders before. The contract promises the other props stay the
+          // same functions between `revision` bumps, so their change is a remount, not a prop
+          // the slot would have to notice.
+          <overview.Component key={counts ? "counted" : "uncounted"} {...overviewProps} revision={revision} />
         ) : list.phase === "failed" ? (
           <LoadFailed onRetry={list.reload} />
         ) : list.phase === "loading" && media.length === 0 ? (
@@ -2747,7 +2751,7 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
         ) : null}
         {MediaUpload && pendingUpload ? (
           // Reload whatever happened: a file that failed may still have been stored.
-          <MediaUpload files={pendingUpload} upload={uploadOne} onClose={() => { setPendingUpload(null); list.reload(); }} />
+          <MediaUpload files={pendingUpload} upload={uploadOne} onClose={() => { setPendingUpload(null); list.reload(); bump(); }} />
         ) : null}
       </div>
     </>

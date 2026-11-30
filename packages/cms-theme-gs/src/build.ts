@@ -27,11 +27,9 @@ import { fileURLToPath } from "node:url";
  * - `mediaSources` carries a deployment's own CONTENT (its external stores), not a look.
  * - `mediaFile` (the whole file detail): the theme dresses the file detail through its frame
  *   (`mediaDetail`), which the editor's `mediaFile` composes; the two cannot both be set.
- * - `mediaOverview` is not themed YET: the theme's overview follows in its own change. Until
- *   then the default (`null`) applies and Media opens on the grid.
  * - `typeOverview` is not themed YET: the theme's overview follows in its own change. Until
  *   then the default (`null`) applies and a type's list opens as before. */
-export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview", "typeOverview"] as const satisfies readonly EditorSlot[];
+export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "typeOverview"] as const satisfies readonly EditorSlot[];
 
 /** The theme's module for each slot it fills. Every slot the editor has except
  * {@link GS_UNTHEMED_SLOTS}, so a release that adds one is a type error here (`satisfies`), not a
@@ -42,6 +40,7 @@ export const GS_SLOTS = {
   detailHeader: "./detail-header.tsx",
   mediaDetail: "./media-detail.tsx",
   mediaGrid: "./media-grid.tsx",
+  mediaOverview: "./media-overview.tsx",
   mediaUpload: "./media-upload.tsx",
   nav: "./nav.ts",
   account: "./account.tsx",

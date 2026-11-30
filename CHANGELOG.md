@@ -16,6 +16,11 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
+  with GS Library's six tiles: the library's size (only from the server's counts), the newest
+  file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**
+  to show it: `mediaFilters` is no longer hidden (the summary is the kind control's first entry;
+  the sort and tag menus come back over a kind's grid) and `mediaKinds: "tabs"` is set.
 - **The GS create menu (`@pramen/cms-theme-gs`).** The theme fills `slots.createMenu` with
   podoba's `CreateMenuDialog`: a card per destination, site content first, then quick actions.
   Every CTA pill (list headers, Media, the dashboard) opens it on a long press or Shift+F10, and
@@ -81,6 +86,9 @@ there are no backward-compatibility guarantees yet.
 
 ### Fixed
 
+- **A media overview follows uploads and the server's counts (`@pramen/cms-editor`).** Closing
+  the `mediaUpload` slot now bumps `revision` (it only reloaded the grid), and the overview is
+  remounted when `count` arrives with the capabilities, so a direct load of Media shows numbers.
 - **One media row per stored file is now a database guarantee (`@pramen/cms`).** `cms_media`
   gains `fileKey`, the storage key projected out of `file`, under a unique index. `createMedia`
   checked for a duplicate and then inserted; on D1 those are two statements, so two

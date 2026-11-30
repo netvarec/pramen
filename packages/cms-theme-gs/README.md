@@ -13,6 +13,7 @@ editor's public seams only:
   | `mediaDetail` | GS's asset preview modal: the file on a muted stage, facts and actions in a 300px column. |
   | `mediaGrid` | `AssetMasonryGrid` of `AssetLibraryPreview` cards, and `AssetSelectionEmpty` for an empty library. |
   | `mediaUpload` | GS's upload dialog (podoba's `SettingsDialogSurface`): the chosen files listed with their size and state, uploaded one after another only once confirmed, a failed file kept with the server's message and a "Try again", and the dialog closing itself when every file is in. Opened with no files, it offers a drop zone. |
+  | `mediaOverview` | GS Library's summary as Media's first tab ("Summary"): six tiles in two columns, the library's size (from the server's counts; no number without them), the newest file of each kind in podoba's `LibrarySummaryCard` (opens that kind), and "Recently added" (opens the file). Needs the kind control, which `gsAdmin` shows as tabs. |
   | `nav` | Schema editor and account settings out of the bar ("Content structure" goes to the account menu), Users promoted into the first group, empty groups dropped. |
   | `account` | GS's bar avatar: podoba's `Avatar` at its default size, with the picture the provider sent (`me.profile.picture`) and the editor's own menu behind it. |
   | `createMenu` | podoba's `CreateMenuDialog` ("Let's create something new") with a card per destination, site content first, then quick actions. Every CTA pill opens it on a long press or Shift+F10, a shortcut beside the screen's own action that the action's tooltip and description announce; a header with no action of its own gets a visible "Create" button for it. |
@@ -20,9 +21,8 @@ editor's public seams only:
   Slots the theme leaves alone (`GS_UNTHEMED_SLOTS`). `mediaFile` is dressed through the
   theme's `mediaDetail` frame instead. `mediaSources` is the
   deployment's own external stores, not a look. Pass yours through `gsEditor({ slots: { mediaSources } })`;
-  on Media its actions land in the upload hub next to the upload button. `mediaOverview` is not
-  themed yet, so Media opens on the grid until the theme's own overview lands (or you pass yours).
-  Nor is `typeOverview` (a type's list opens on its pages, as before).
+  on Media its actions land in the upload hub next to the upload button. Nor is `typeOverview`
+  (a type's list opens on its pages, as before).
 - **A stylesheet** (`@pramen/cms-theme-gs/theme.css`) your own Tailwind entry imports.
 - **A build helper** (`gsEditor()`) that returns the theme's `buildEditor` options, and the
   **recommended shell settings** (`gsAdmin`) for `pramenCms({ admin })`.
@@ -101,7 +101,7 @@ import { gsAdmin } from "@pramen/cms-theme-gs/config";
 pramenCms({
   backend,
   admin: {
-    ...gsAdmin,               // layout: "topbar", hideControls: [mediaSearch, mediaFilters, relationSearch]
+    ...gsAdmin,               // layout: "topbar", hideControls: [mediaSearch, relationSearch], mediaKinds: "tabs"
     editorAssets: "/admin",   // where the build script wrote the editor
     locale: "cs",
     brand: { name: "Graphic Standard" },
@@ -109,9 +109,12 @@ pramenCms({
 });
 ```
 
-`gsAdmin` is the topbar (GS's AppShell) and no search or filter controls over the media grid or
-the relation picker, which is what GS's asset library looks like. Hiding a control never narrows
-a list. Put your own `hideControls` after the spread to keep any of them. The "Content
+`gsAdmin` is the topbar (GS's AppShell), no search field over the media grid or in the relation
+picker, and the media kinds as tabs with the theme's summary first, which is what GS's asset
+library looks like. The kind control (`mediaFilters`) stays shown because the summary
+(`mediaOverview`) is its first entry; it brings the sort and tag menus over a kind's grid too.
+Hiding a control never narrows a list. Put your own `hideControls` after the spread to change
+any of them (adding `mediaFilters` back hides the summary as well). The "Content
 structure" account-menu row is not in `gsAdmin`: it comes with the `nav` slot, because it
 replaces the nav entry that slot hides.
 
