@@ -4,9 +4,11 @@
 // nothing to tell a landing page from a news item. This route is that list scoped to one
 // type, and `_layout` gives each type a tab pointing at it.
 
-import { createPage, useNavigate, useSearchParams } from "@buzola/router";
+import { createPage, useNavigate, useRoute, useRouter, useSearchParams } from "@buzola/router";
 import { Button } from "@podoba/react";
+import { useEffect } from "react";
 import { useApp } from "../app-context";
+import { searchWithoutIntent } from "../intents";
 import { WRAP } from "../chrome";
 import { ListHeader, Notice, PageList, pagesHidden, TypeTabs } from "../components";
 import { useI18n } from "../i18n";
@@ -19,8 +21,19 @@ export default createPage()
   .render(function ContentTypeRoute({ params }) {
     const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages, adminPagesReady } = useApp();
     const navigate = useNavigate();
+    const router = useRouter();
+    const { pathname } = useRoute();
     const search = useSearchParams<Record<string, string | string[]>>();
     const sectionParam = typeof search[SECTION_PARAM] === "string" ? search[SECTION_PARAM] : null;
+    // A `?section=` that names none of this type's sections (stale, renamed, not this caller's)
+    // falls back to the list below, and the list accepts `create` too: a link that asked for a
+    // section's form would open New page instead. So its intent is dropped, not handed on.
+    const staleSectionIntent =
+      search.intent !== undefined && sectionParam !== null && adminPagesReady && !sectionsOf(adminPages, params.slug).some((s) => s.slug === sectionParam);
+    useEffect(() => {
+      if (!staleSectionIntent || typeof window === "undefined") return;
+      router.navigate(`${pathname}${searchWithoutIntent(window.location.search)}${window.location.hash}`, { replace: true });
+    }, [staleSectionIntent, pathname]); // eslint-disable-line react-hooks/exhaustive-deps
     const { t } = useI18n();
     const type = (contentTypes ?? []).find((c) => c.slug === params.slug);
     const back = <Button variant="ghost" size="sm" onPress={() => navigate("home")}>{t("pages.back")}</Button>;
@@ -63,6 +76,8 @@ export default createPage()
         </>
       );
     }
+    // Until the stale section's intent is gone from the URL (see `staleSectionIntent`).
+    if (staleSectionIntent) return <Notice>{t("common.loading")}</Notice>;
 
     return (
       <PageList

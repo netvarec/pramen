@@ -30,7 +30,7 @@ export default createPage()
   .params({ slug: "string" })
   .route("/apps/:slug")
   .render(function AdminPageRoute({ params }) {
-    const { adminPages, adminPagesReady, contentTypes, contentTypesFailed, cms } = useApp();
+    const { adminPages, adminPagesReady, contentTypes, cms, cmsReady } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
     const { t } = useI18n();
@@ -48,10 +48,13 @@ export default createPage()
       const hash = typeof window === "undefined" ? "" : window.location.hash;
       router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}${hash}`, { replace: true });
     }, [asSection, parent, def?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
-    // A screen that declares a section cannot tell where it renders until the content types
-    // are in; rendering it here meanwhile would hand it an `?intent=` its section's address is
-    // about to receive. A failed load is decided: the screen then stays here.
-    const sectionUndecided = def?.section !== undefined && contentTypes === null && !contentTypesFailed;
+    // A screen that declares a section cannot tell where it renders until BOTH the content
+    // types and the capability probe are in (`splitsByType` reads `cms.pagesByType`, which is
+    // false until the probe answers, and the three listings land in any order); rendering it
+    // here meanwhile would hand it an `?intent=` its section's address is about to receive.
+    // A failed load is decided (the types come back `[]`, the probe still sets `cmsReady`):
+    // the screen then stays here. Under `hidePages` it never becomes a section, so no wait.
+    const sectionUndecided = def?.section !== undefined && !hidePages && (contentTypes === null || !cmsReady);
     if (asSection || sectionUndecided) return <Notice>{t("common.loading")}</Notice>;
 
     // `listAdminPages` is role-FILTERED server-side, so an absent slug means either "still
