@@ -537,6 +537,8 @@ describe("the upload dialog", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(1536)).toBe("2 KB");
     expect(formatSize(2.5 * 1024 * 1024)).toBe("2,5 MB");
+    // Just under a megabyte rounds to 1024 KB, which reads as a megabyte.
+    expect(formatSize(1_048_064)).toBe("1 MB");
   });
 });
 

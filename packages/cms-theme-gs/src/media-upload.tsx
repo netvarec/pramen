@@ -45,7 +45,9 @@ function messageOf(e: unknown): string {
 export function formatSize(bytes: number): string {
   const number = new Intl.NumberFormat(getI18n().locale, { maximumFractionDigits: 1 });
   if (bytes < 1024) return `${number.format(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${number.format(Math.round(bytes / 1024))} KB`;
+  // Compared after rounding, so 1 048 064 bytes reads "1 MB", not "1024 KB".
+  const kb = Math.round(bytes / 1024);
+  if (kb < 1024) return `${number.format(kb)} KB`;
   return `${number.format(bytes / (1024 * 1024))} MB`;
 }
 
@@ -69,7 +71,7 @@ function StatusLabel({ status }: { status: UploadStatus }) {
 /** The chosen files and their state. Exported for tests (the dialog renders in a portal). */
 export function UploadList({ items, onRemove }: { items: readonly UploadItem[]; onRemove?: (id: number) => void }) {
   return (
-    <ul className="m-0 flex list-none flex-col p-0">
+    <ul className="m-0 flex list-none flex-col p-0" data-upload-list="">
       {items.map((item) => (
         <li key={item.id} className="flex flex-col gap-1 border-b border-border py-3 first:pt-0 last:border-b-0">
           <div className="flex min-w-0 items-center justify-between gap-4 text-body">
@@ -78,7 +80,7 @@ export function UploadList({ items, onRemove }: { items: readonly UploadItem[]; 
               <span className="text-fg-subtle">{formatSize(item.file.size)}</span>
               <StatusLabel status={item.status} />
               {onRemove && item.status !== "done" ? (
-                <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-fg-muted" aria-label={copy.t("upload.remove", { name: item.file.name })} onPress={() => onRemove(item.id)}>
+                <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-fg-muted" data-upload-remove="" aria-label={copy.t("upload.remove", { name: item.file.name })} onPress={() => onRemove(item.id)}>
                   <span aria-hidden="true">×</span>
                 </Button>
               ) : null}
@@ -95,13 +97,36 @@ export function MediaUpload({ files, upload, onClose }: MediaUploadProps) {
   const [items, setItems] = useState<UploadItem[]>(() => files.map(toItem));
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ name: string; current: number; total: number } | null>(null);
+  const [stopping, setStopping] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  // Where focus goes after a row's × removed the focused button: the row now at that index, or
+  // (the list emptied) the first control of the body. `null` when nothing was removed.
+  const refocus = useRef<number | null>(null);
+  const body = useRef<HTMLDivElement>(null);
   // The editor unmounts this on `onClose`; an upload still awaiting must not set state after.
+  // Set in the effect, not only by `useRef(true)`: StrictMode's mount, unmount, mount in a
+  // development build would otherwise leave it false for good.
   const mounted = useRef(true);
-  useEffect(() => () => {
-    mounted.current = false;
-    controller.current?.abort();
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      controller.current?.abort();
+    };
   }, []);
+  useEffect(() => {
+    const index = refocus.current;
+    if (index === null) return;
+    refocus.current = null;
+    const removes = body.current?.querySelectorAll<HTMLElement>("[data-upload-remove]");
+    const next = removes && removes.length > 0 ? removes[Math.min(index, removes.length - 1)] : body.current?.querySelector<HTMLElement>("button");
+    next?.focus();
+  }, [items]);
+  const remove = (id: number) => {
+    const index = items.filter((item) => item.status !== "done").findIndex((item) => item.id === id);
+    refocus.current = Math.max(index, 0);
+    setItems((prev) => prev.filter((item) => item.id !== id));
+  };
 
   const patch = (id: number, next: Partial<UploadItem>) => {
     if (mounted.current) setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...next } : item)));
@@ -133,6 +158,7 @@ export function MediaUpload({ files, upload, onClose }: MediaUploadProps) {
     if (!mounted.current) return;
     controller.current = null;
     setRunning(false);
+    setStopping(false);
     setProgress(null);
     if (failed === 0 && !abort.signal.aborted) onClose();
   };
@@ -157,22 +183,35 @@ export function MediaUpload({ files, upload, onClose }: MediaUploadProps) {
       description={copy.t("upload.description")}
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-3">
-          {progress ? <p role="status" className="m-0 w-full text-small text-fg-muted">{copy.t("upload.progress", { name: progress.name, current: progress.current, total: progress.total })}</p> : null}
+          {/* Always rendered, only its text changes: a live region mounted together with its
+              first text is often not announced. Visually hidden while idle, never `display:
+              none`, which takes it out of the accessibility tree. */}
+          <p role="status" className={progress ? "m-0 w-full text-small text-fg-muted" : "sr-only"}>
+            {progress ? copy.t("upload.progress", { name: progress.name, current: progress.current, total: progress.total }) : ""}
+          </p>
           {!running && failedCount > 0 ? <p role="alert" className="m-0 w-full text-small text-danger">{copy.tp("upload.failedSummary", failedCount)}</p> : null}
           {running ? (
-            <Button variant="secondary" onPress={() => controller.current?.abort()}>{copy.t("upload.stop")}</Button>
+            // Pending, not disabled, once pressed: signing and registering cannot be cut by the
+            // signal, so the press is acknowledged while that step returns, and focus stays.
+            <Button variant="secondary" isPending={stopping} onPress={() => { setStopping(true); controller.current?.abort(); }}>
+              {copy.t(stopping ? "upload.stopping" : "upload.stop")}
+            </Button>
           ) : (
             <Button variant="secondary" onPress={onClose}>{copy.t(anyDone ? "upload.close" : "upload.cancel")}</Button>
           )}
-          <Button isDisabled={running || pending.length === 0} isPending={running} onPress={() => void start()}>{primary}</Button>
+          {/* Not disabled while running: `isPending` already ignores presses, and a disabled
+              button would drop the focus the keyboard user just pressed it with. */}
+          <Button isDisabled={!running && pending.length === 0} isPending={running} onPress={() => void start()}>{primary}</Button>
         </div>
       }
     >
-      {items.length === 0 ? (
-        <FileUpload allowsMultiple size="large" onFiles={(chosen) => setItems((prev) => [...prev, ...chosen.map(toItem)])} dropLabel={copy.t("upload.drop")} chooseLabel={copy.t("upload.choose")} showFileNames={false} />
-      ) : (
-        <UploadList items={items} onRemove={running ? undefined : (id) => setItems((prev) => prev.filter((item) => item.id !== id))} />
-      )}
+      <div ref={body}>
+        {items.length === 0 ? (
+          <FileUpload allowsMultiple size="large" onFiles={(chosen) => setItems((prev) => [...prev, ...chosen.map(toItem)])} dropLabel={copy.t("upload.drop")} chooseLabel={copy.t("upload.choose")} showFileNames={false} />
+        ) : (
+          <UploadList items={items} {...(running ? {} : { onRemove: remove })} />
+        )}
+      </div>
     </SettingsDialogSurface>
   );
 }
