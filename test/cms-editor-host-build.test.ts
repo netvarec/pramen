@@ -114,6 +114,11 @@ export function MediaFile({ media, url, saveAlt, trash, close }: MediaFileProps)
   return <div data-theme-slot="mediaFile"><img src={url} alt={media.alt ?? ""} />{saveAlt ? <button onClick={() => saveAlt(null)}>a</button> : null}{trash ? <button onClick={() => trash()}>d</button> : null}<button onClick={close}>x</button></div>;
 }
 `],
+  mediaUpload: ["media-upload.tsx", `import type { MediaUploadProps } from "@pramen/cms-editor/slots";
+export function MediaUpload({ files, upload, onClose }: MediaUploadProps) {
+  return <div data-theme-slot="mediaUpload">{files.map((f) => <button key={f.name} onClick={() => upload(f)}>{f.name}</button>)}<button onClick={onClose}>x</button></div>;
+}
+`],
   mediaGrid: ["media-grid.tsx", `import type { MediaGridProps, MediaLibraryEmptyProps } from "@pramen/cms-editor/slots";
 export function MediaGrid({ label, tiles }: MediaGridProps) {
   return <ul aria-label={label} data-theme-slot="mediaGrid">{tiles.map((t) => <li key={t.id}><button onClick={t.onOpen}>{t.src ? <img src={t.src} alt={t.alt} /> : t.ext}</button>{t.filename} {t.sizeLabel}</li>)}</ul>;
@@ -251,7 +256,7 @@ describe("buildEditor", () => {
     // The positive control for every "module is gone" assertion below and in the mediaFile
     // case: the default `mediaFile` IS linked here, so the path-comment format is pinned.
     expect(js).toContain("cms-editor/src/media-file.tsx\n");
-    for (const marker of ["pageHeader", "home", "detailHeader", "mediaDetail", "mediaGrid", "mediaLibraryEmpty", "account", "mediaSources", "mediaOverview"]) {
+    for (const marker of ["pageHeader", "home", "detailHeader", "mediaDetail", "mediaGrid", "mediaLibraryEmpty", "account", "mediaSources", "mediaOverview", "mediaUpload"]) {
       expect(js, marker).toContain(`"data-theme-slot": "${marker}"`);
     }
     expect(js).toContain("theme-slot-nav:");
@@ -260,7 +265,7 @@ describe("buildEditor", () => {
     // And the defaults are GONE, which is what shows the slot replaced rather than joined.
     // An unminified bundle opens each module with a `// <path>` comment, so a default that was
     // still linked for some importer would still be named here.
-    for (const file of ["page-header.tsx", "home-screen.tsx", "detail-header.tsx", "media-detail.tsx", "media-grid.tsx", "nav-hooks.ts", "account-menu.tsx", "media-sources.ts", "media-overview.tsx"]) {
+    for (const file of ["page-header.tsx", "home-screen.tsx", "detail-header.tsx", "media-detail.tsx", "media-grid.tsx", "nav-hooks.ts", "account-menu.tsx", "media-sources.ts", "media-overview.tsx", "media-upload.tsx"]) {
       expect(js, file).not.toContain(`cms-editor/src/${file}\n`);
     }
     expect(js).not.toContain("useCondensed");

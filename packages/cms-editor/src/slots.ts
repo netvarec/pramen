@@ -380,6 +380,30 @@ export interface MediaSource {
   frame?: "editor" | "own";
 }
 
+// --- mediaUpload ---------------------------------------------------------------------------
+
+/**
+ * `slots.mediaUpload`: what happens between choosing files and their being in the library, e.g.
+ * a confirmation and a queue with retry (docs/decisions/0001, X3). Export `MediaUpload`, a
+ * component or `null`; `null` (the default) is the editor uploading at once, as it always has.
+ *
+ * Used wherever the editor uploads: the Media screen and a media field's picker (where the last
+ * file that uploaded is picked when the slot closes). The slot OWNS its surface (dialog, sheet,
+ * inline): the editor mounts it while open and unmounts it on `onClose`. It is never opened for
+ * a caller who may not upload.
+ */
+export interface MediaUploadProps {
+  /** The chosen files. May be empty (an upload started from the create menu): the slot then
+   * lets the user pick files itself. */
+  files: File[];
+  /** Upload one file: sign, PUT, register. Safe to call again for the same `File`: a retry after
+   * the bytes landed only registers them again, a retry after registration returns the same
+   * row. A rejection (a {@link SlotError}) does NOT mean nothing was stored. */
+  upload(file: File, opts?: { signal?: AbortSignal; onProgress?(sent: number, total: number): void }): Promise<Media>;
+  /** Close. The editor reloads the library whether or not every file succeeded. */
+  onClose(): void;
+}
+
 // --- account -------------------------------------------------------------------------------
 
 /**

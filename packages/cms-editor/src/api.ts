@@ -170,9 +170,9 @@ export class Api {
   }
 
   /** Upload bytes to a signed url (relative → resolved against the base). */
-  async put(signedUrl: string, body: Blob | ArrayBuffer, contentType: string): Promise<void> {
+  async put(signedUrl: string, body: Blob | ArrayBuffer, contentType: string, signal?: AbortSignal): Promise<void> {
     const url = signedUrl.startsWith("http") ? signedUrl : `${this.base()}${signedUrl}`;
-    const res = await fetch(url, { method: "PUT", headers: { "content-type": contentType }, body });
+    const res = await fetch(url, { method: "PUT", headers: { "content-type": contentType }, body, ...(signal ? { signal } : {}) });
     if (!res.ok) throw new ApiError(t("api.uploadFailed", { status: res.status }), "upload_failed", res.status);
   }
 

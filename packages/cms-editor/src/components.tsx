@@ -27,6 +27,8 @@ import { useIntent } from "./intents";
 import { fmtBytes, isImage, mediaExt } from "./media-format";
 import { mediaFileActions, slotAction } from "./media-file-actions";
 import { MediaFile } from "./media-file";
+import { MediaUpload } from "./media-upload";
+import { mediaUploader } from "./media-upload-flow";
 import { pagePreviewHref, sitePreviewUrl } from "./preview";
 import type { Config } from "./api";
 import type { HomeLanding, MediaSource, MediaTile } from "./slots";
@@ -2509,8 +2511,16 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
     }
   };
 
+  // A theme's `mediaUpload` slot (confirm, queue) takes over between choosing and uploading;
+  // the retry-safe uploader it is handed lives as long as this screen.
+  const [pendingUpload, setPendingUpload] = useState<File[] | null>(null);
+  const uploadOne = useMemo(() => mediaUploader(api), [api]);
   const upload = async (files: FileList | null) => {
     if (!files?.length) return;
+    if (MediaUpload) {
+      setPendingUpload(Array.from(files));
+      return;
+    }
     setBusy(true);
     onError("");
     try {
@@ -2735,6 +2745,10 @@ export function MediaLibrary({ api, onError }: { api: Api; onError: (s: string) 
             onClose={() => setSource(null)}
             onImported={libraryImported({ close: () => setSource(null), reload: () => { list.reload(); bump(); } })}
           />
+        ) : null}
+        {MediaUpload && pendingUpload ? (
+          // Reload whatever happened: a file that failed may still have been stored.
+          <MediaUpload files={pendingUpload} upload={uploadOne} onClose={() => { setPendingUpload(null); list.reload(); }} />
         ) : null}
       </div>
     </>
