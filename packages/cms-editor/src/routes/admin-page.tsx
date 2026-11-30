@@ -13,8 +13,9 @@
 // route, a second nav band and a slug that could mean two things.
 
 import { createPage, useNavigate, useRouter } from "@buzola/router";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useApp } from "../app-context";
+import { useIntent } from "../intents";
 import { useI18n } from "../i18n";
 import { AdminPageView } from "../blockkit";
 import { Notice, pagesHidden, splitsByType } from "../components";
@@ -22,14 +23,14 @@ import { searchWithSection, shownAsSection } from "../type-sections";
 import { PanelBoundary } from "../panel-boundary";
 import { getPanel, panelRefusal, panelsSettled, panelsVersion, subscribePanels, type PanelProps } from "../panels";
 import { useTheme } from "../theme";
-import { adminPageKind } from "../types";
+import { adminPageKind, type AdminPageMeta } from "../types";
 import { Button } from "@podoba/react";
 
 export default createPage()
   .params({ slug: "string" })
   .route("/apps/:slug")
   .render(function AdminPageRoute({ params }) {
-    const { api, adminPages, adminPagesReady, contentTypes, cms, setError } = useApp();
+    const { adminPages, adminPagesReady, contentTypes, cms, cmsReady } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
     const { t } = useI18n();
@@ -47,7 +48,14 @@ export default createPage()
       const hash = typeof window === "undefined" ? "" : window.location.hash;
       router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}${hash}`, { replace: true });
     }, [asSection, parent, def?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
-    if (asSection) return <Notice>{t("common.loading")}</Notice>;
+    // A screen that declares a section cannot tell where it renders until BOTH the content
+    // types and the capability probe are in (`splitsByType` reads `cms.pagesByType`, which is
+    // false until the probe answers, and the three listings land in any order); rendering it
+    // here meanwhile would hand it an `?intent=` its section's address is about to receive.
+    // A failed load is decided (the types come back `[]`, the probe still sets `cmsReady`):
+    // the screen then stays here. Under `hidePages` it never becomes a section, so no wait.
+    const sectionUndecided = def?.section !== undefined && !hidePages && (contentTypes === null || !cmsReady);
+    if (asSection || sectionUndecided) return <Notice>{t("common.loading")}</Notice>;
 
     // `listAdminPages` is role-FILTERED server-side, so an absent slug means either "still
     // loading" or "not yours / not registered", and the two are told apart by whether the
@@ -59,12 +67,34 @@ export default createPage()
         </Notice>
       );
     }
-    if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} />;
-    // Keyed on the slug so switching between two pages REMOUNTS the view: buzola renders the
-    // same component instance across a params-only change, and the blocks, the form values
-    // and any toast all belong to one page.
-    return <AdminPageView api={api} key={def.slug} slug={def.slug} label={def.label} onError={setError} />;
+    // Keyed on the slug so switching between two screens REMOUNTS it: buzola renders the same
+    // component instance across a params-only change, and the blocks, the form values, any
+    // toast and a delivered intent all belong to one screen.
+    return <AdminScreen key={def.slug} def={def} />;
   });
+
+/**
+ * One custom screen, a panel or a Block Kit page, and its `?intent=<name>` (docs/decisions/0001,
+ * X7). Shared by `/apps/:slug` and a section under a content type's list (`/types/:slug`), so a
+ * create menu's link reaches the screen at either address.
+ *
+ * The intent is delivered only when the screen declares it for this caller (the server already
+ * filtered `intents`), cleared from the URL at delivery, and `seq` makes the same intent twice
+ * two deliveries. Callers mount this only once the listing is in and the screen is where it
+ * renders, and key it on the slug: that is what binds a delivery to one screen (buzola keeps a
+ * route instance across a params-only change, so a delivery held by the route would follow the
+ * user to the next screen and open ITS form unasked), and why it needs no "pending" state.
+ */
+export function AdminScreen({ def, titled = true }: { def: AdminPageMeta; titled?: boolean }) {
+  const { api, setError } = useApp();
+  const [delivered, setDelivered] = useState<{ name: string; seq: number } | null>(null);
+  const seq = useRef(0);
+  useIntent((def.intents ?? []).map((i) => i.name), (name) => setDelivered({ name, seq: ++seq.current }));
+  // Stable, so a panel may depend on it in an effect.
+  const clearIntent = useCallback(() => setDelivered(null), []);
+  if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} intent={delivered} clearIntent={clearIntent} />;
+  return <AdminPageView api={api} slug={def.slug} label={def.label} titled={titled} intent={delivered} onError={setError} />;
+}
 
 /**
  * A panel: the component the deployment's own bundle registered for this slug.
@@ -75,7 +105,7 @@ export default createPage()
  * work: the route can mount before the bundle has finished loading, and re-renders when it
  * has, instead of deciding once and being wrong forever.
  */
-export function PanelRoute({ slug }: { slug: string }) {
+export function PanelRoute({ slug, intent = null, clearIntent }: { slug: string; intent?: { name: string; seq: number } | null; clearIntent?: () => void }) {
   const { api, setError } = useApp();
   const theme = useTheme();
   const { t } = useI18n();
@@ -114,7 +144,7 @@ export function PanelRoute({ slug }: { slug: string }) {
     );
   }
 
-  const props: PanelProps = { api, basePath, theme, setError };
+  const props: PanelProps = { api, basePath, theme, setError, intent, clearIntent };
   // Keyed on the slug for the same reason a Block Kit page is: buzola keeps one component
   // instance across a params-only change, and a panel's state belongs to its own screen.
   //

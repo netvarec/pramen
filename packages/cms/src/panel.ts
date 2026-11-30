@@ -75,6 +75,24 @@ export interface AdminPanelDef {
   readonly roles?: readonly string[];
   /** Show it as a section (a tab) under a parent screen too. See {@link AdminSectionDef}. */
   readonly section?: AdminSectionDef;
+  /** Intents this panel accepts (`?intent=<name>`), e.g. `{ create: { label: "New venue" } }`.
+   * See {@link AdminIntentDef}. */
+  readonly intents?: Readonly<Record<string, AdminIntentDef>>;
+}
+
+/**
+ * An intent a custom screen accepts (docs/decisions/0001, X7): a link to the screen with
+ * `?intent=<name>` asks it to start that action on arrival (e.g. open its "new" form), and a
+ * create menu lists it. Declared here so the editor delivers only what the screen handles.
+ */
+export interface AdminIntentDef {
+  /** The menu label, already in the deployment's language ("New venue"). */
+  readonly label: string;
+  /** Who may use it. Defaults to the screen's own `roles`; set it narrower when opening the
+   * screen is not the right to create in it. Only callers who may open the screen are ever
+   * offered it, whatever this lists. It decides what is OFFERED and delivered: the action the
+   * screen then runs is an ordinary call under the caller's own ACL. */
+  readonly roles?: readonly string[];
 }
 
 /**

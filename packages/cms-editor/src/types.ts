@@ -602,6 +602,9 @@ export interface AdminPageMeta {
   /** Where it also appears as a section (a tab under a content type's page list), as the
    * server declared it (docs/decisions/0001, X5). See `type-sections.ts`. */
   section?: { contentType: string };
+  /** Intents this caller may use on the screen, already filtered by the server (e.g.
+   * `[{ name: "create", label: "New event" }]`). Absent on an older server or with none. */
+  intents?: { name: string; label: string }[];
 }
 
 /** The kind an entry actually is, defaulted and validated. */

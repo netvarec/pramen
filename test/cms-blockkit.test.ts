@@ -561,3 +561,43 @@ describe("an error draws at the field", () => {
     expect(fired).toEqual([{ type: "form_submit", action_id: "save", block_id: "hours" }]);
   });
 });
+
+// docs/decisions/0001, X7: a page declares the intents it accepts; the listing shows each to
+// whoever may use it, and `page_load` delivers only a declared, permitted one.
+describe("intents", () => {
+  const withIntents = () =>
+    page({
+      intents: { create: { label: "New event" }, approve: { label: "Approve", roles: ["admin"] } },
+      render: (_ctx, i) => ({ blocks: [{ type: "header", text: `intent:${i.intent ?? "none"}` }] }),
+    });
+
+  test("the listing carries the intents this caller may use", () => {
+    const h = H(withIntents());
+    expect(h.listAdminPages.run(ctxAs("editor"))[0]!.intents).toEqual([{ name: "create", label: "New event" }]);
+    expect(h.listAdminPages.run(ctxAs("admin"))[0]!.intents).toEqual([{ name: "create", label: "New event" }, { name: "approve", label: "Approve" }]);
+    expect(H(page()).listAdminPages.run(ctxAs("editor"))[0]!.intents).toBeUndefined();
+  });
+
+  const header = async (h: Handlers, roles: string[], raw: Record<string, unknown>) => {
+    const res = await h.adminPageInteract.run(ctxAs(...roles), h.adminPageInteract.input({ page: "dispatch", ...raw }));
+    return (res.blocks[0] as { text: string }).text;
+  };
+
+  test("page_load delivers a declared intent the caller may use, and drops anything else", async () => {
+    const h = H(withIntents());
+    expect(await header(h, ["editor"], { type: "page_load", intent: "create" })).toBe("intent:create");
+    expect(await header(h, ["editor"], { type: "page_load", intent: "approve" })).toBe("intent:none");
+    expect(await header(h, ["admin"], { type: "page_load", intent: "approve" })).toBe("intent:approve");
+    expect(await header(h, ["editor"], { type: "page_load", intent: "nope" })).toBe("intent:none");
+  });
+
+  test("an intent rides only on page_load", async () => {
+    const h = H(withIntents());
+    expect(await header(h, ["editor"], { type: "block_action", action_id: "x", intent: "create" })).toBe("intent:none");
+  });
+
+  test("an intent needs a short name and a label", () => {
+    expect(() => validateAdminPages([page({ intents: { "New Event": { label: "x" } } })])).toThrow(/short lowercase name/);
+    expect(() => validateAdminPages([page({ intents: { create: { label: " " } } })])).toThrow(/empty label/);
+  });
+});

@@ -290,7 +290,7 @@ export class Api {
    * as "no custom pages". */
   listAdminPages = () => this.call<AdminPageMeta[]>("listAdminPages");
   /** Render a page, or act on it and render the result. One round trip per interaction. */
-  adminPageInteract = (input: { page: string; type: "page_load" | "block_action" | "form_submit"; action_id?: string; block_id?: string; value?: unknown; values?: Record<string, unknown> }) =>
+  adminPageInteract = (input: { page: string; type: "page_load" | "block_action" | "form_submit"; action_id?: string; block_id?: string; value?: unknown; values?: Record<string, unknown>; intent?: string }) =>
     this.call<AdminPageResponse>("adminPageInteract", input as unknown as RpcInput);
 
   listWidgetAreas = () => this.call<WidgetArea[]>("listWidgetAreas");
