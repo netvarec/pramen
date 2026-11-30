@@ -3,6 +3,7 @@
 export interface GsAdminConfig {
   layout: "sidebar" | "topbar";
   hideControls: ("mediaSearch" | "mediaFilters" | "relationSearch")[];
+  mediaKinds: "chips" | "tabs";
 }
 
 /** The shell settings GS's admin runs with. See `config.js`. */

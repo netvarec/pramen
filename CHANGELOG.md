@@ -16,6 +16,11 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
+  with GS Library's six tiles: the library's size (only from the server's counts), the newest
+  file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**
+  to show it: `mediaFilters` is no longer hidden (the summary is the kind control's first entry;
+  the sort and tag menus come back over a kind's grid) and `mediaKinds: "tabs"` is set.
 - **The GS create menu (`@pramen/cms-theme-gs`).** The theme fills `slots.createMenu` with
   podoba's `CreateMenuDialog`: a card per destination, site content first, then quick actions.
   Every CTA pill (list headers, Media, the dashboard) opens it on a long press or Shift+F10, and
