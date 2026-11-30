@@ -3,8 +3,10 @@
 // GS's brand dashboard: a `BrandPageHeader` greeting ("Welcome back / <title>") whose mint CTA
 // expands into a create hub listing the sections the editor can open, and under it a
 // `DashboardGrid` of `Tile`s, one per section, each with a live count where there is something
-// to count. Twelve columns with 12px gaps, tiles a third wide on a desktop, half on a tablet and
-// stacked on a phone; that geometry is podoba's.
+// to count. The pill also opens the create menu on a long press or Shift+F10, like every
+// header's (`useCreateMenuTrigger`), when the deployment has one. Twelve columns with 12px gaps,
+// tiles a third wide on a desktop, half on a tablet and stacked on a phone; that geometry is
+// podoba's.
 //
 // The tiles come from what the SESSION can see (content types, collections, custom panels,
 // already role-filtered by the server) plus the media library, so the dashboard never offers a
@@ -29,7 +31,7 @@ import type { HomeScreenProps } from "@pramen/cms-editor/slots";
 import { useEffect, useState, type ReactNode } from "react";
 import { copy } from "./copy";
 import { loadCollectionStat, loadContentTypeStat, loadMediaStat, type DashboardApi, type DashboardStat } from "./dashboard-data";
-import { HERO_ACTION, PageHeaderDock } from "./page-header";
+import { HERO_ACTION, PageHeaderDock, useCreateMenuTrigger } from "./page-header";
 
 /** One section on the dashboard: a tile in the grid and an entry in the create hub. */
 export interface DashboardSection {
@@ -182,6 +184,7 @@ function CreateHub({ sections, loading }: { sections: DashboardSection[]; loadin
 export function createHomeScreen(options: HomeScreenOptions = {}): (props: HomeScreenProps) => ReactNode {
   return function HomeScreen(props: HomeScreenProps) {
     const [open, setOpen] = useState(false);
+    const menu = useCreateMenuTrigger(props.openCreateMenu);
     const defaults = defaultSections(props);
     const sections = options.sections ? options.sections(defaults, props) : defaults;
     const loading = props.contentTypes === null;
@@ -189,6 +192,7 @@ export function createHomeScreen(options: HomeScreenOptions = {}): (props: HomeS
     return (
       <>
         <div className="gs-dashboard mx-auto w-full max-w-[var(--pramen-content-max)] px-[var(--pramen-gutter)] pb-6">
+          {menu.hint}
           <BrandPageHeader
             variant="dashboard"
             expanded={open}
@@ -205,10 +209,12 @@ export function createHomeScreen(options: HomeScreenOptions = {}): (props: HomeS
             ctaLabel={copy.t("home.hubLabel")}
             cta={({ expanded, controls, toggle }) => (
               <div className="gs-create-trigger relative h-full w-full">
-                <CtaPill lead={copy.t("home.cta.lead")} emphasis={copy.t("home.cta.emphasis")} tail={copy.t("home.cta.tail")}>
-                  <Button className={`${HERO_ACTION} gs-create-button`} onPress={toggle} aria-label={copy.t("home.startLabel")} aria-expanded={expanded} aria-controls={controls}>
-                    {copy.t("home.start")}
-                  </Button>
+                <CtaPill lead={copy.t("home.cta.lead")} emphasis={copy.t("home.cta.emphasis")} tail={copy.t("home.cta.tail")} {...menu.pill}>
+                  {menu.actions(
+                    <Button className={`${HERO_ACTION} gs-create-button`} onPress={toggle} aria-label={copy.t("home.startLabel")} aria-expanded={expanded} aria-controls={controls} {...menu.action}>
+                      {copy.t("home.start")}
+                    </Button>,
+                  )}
                 </CtaPill>
               </div>
             )}

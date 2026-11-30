@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { configureI18n } from "@pramen/cms-editor/i18n";
-import type { HomeScreenProps, NavContext, NavSection } from "@pramen/cms-editor/slots";
+import type { CreateDestination, HomeScreenProps, NavContext, NavSection } from "@pramen/cms-editor/slots";
 import { buildNav, navSections } from "../packages/cms-editor/src/nav";
 import { DEFAULT_CAPABILITIES, type AdminPageMeta, type ContentType, type RpcInput } from "../packages/cms-editor/src/types";
 import { EDITOR_SLOTS } from "../packages/cms-editor/src/build-editor";
@@ -27,6 +27,7 @@ import { createHomeScreen, HomeScreen } from "../packages/cms-theme-gs/src/home"
 import { MediaGrid, MediaLibraryEmpty } from "../packages/cms-theme-gs/src/media-grid";
 import { composeNav, gsAccountMenu, gsNavHooks, gsTransformNav, navHooks, type NavStep } from "../packages/cms-theme-gs/src/nav";
 import { PageHeader } from "../packages/cms-theme-gs/src/page-header";
+import { CreateMenuBody, createGroup } from "../packages/cms-theme-gs/src/create-menu";
 
 // The theme's podoba (0.0.42), the one its components import: the repo root has none, and the
 // editor pins an older one. `PageHeader` recognises the editor's buttons by identity, so the
@@ -353,6 +354,15 @@ describe("HomeScreen", () => {
     expect(renderToStaticMarkup(<HomeScreen {...homeProps({ pageList: list })} />)).not.toContain("pooled-page-list");
   });
 
+  test("with a create menu, the dashboard's Start action is described by the menu's hint", () => {
+    const html = renderToStaticMarkup(<HomeScreen {...homeProps({ openCreateMenu: () => {} })} />);
+    const describedBy = /<button[^>]*aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(describedBy).toBeDefined();
+    expect(html).toMatch(new RegExp(`<span id="${describedBy}"[^>]*>[^<]*Shift\\+F10`));
+    expect(html).toMatch(/title="[^"]*Shift\+F10[^"]*"/);
+    expect(renderToStaticMarkup(<HomeScreen {...homeProps()} />)).not.toContain("Shift+F10");
+  });
+
   test("a collections-only deployment gets no page-list tiles", () => {
     const html = renderToStaticMarkup(<HomeScreen {...homeProps({ landing: { kind: "collection", slug: "clubs" }, collections: [{ slug: "clubs", label: "Klub", pluralLabel: "Kluby", fields: [] }] })} />);
     expect(html).not.toContain('href="/cms/type/akce"');
@@ -412,6 +422,55 @@ describe("PageHeader", () => {
     const html = renderToStaticMarkup(<PageHeader lead="Nastavení" em="pramen@local" />);
     expect(html).not.toContain("vytvořit");
   });
+
+  test("with a create menu, the pill says how to open it from its action", () => {
+    const html = renderToStaticMarkup(<PageHeader lead="Stránky" em="3 stránky" openCreateMenu={() => {}}><Button>+ Nová stránka</Button></PageHeader>);
+    expect(html).toContain("+ Nová stránka");
+    // A tooltip for a mouse, on a wrapper (react-aria's Button drops `title`).
+    expect(html).toMatch(/title="[^"]*Shift\+F10[^"]*"/);
+    // The action is described by the hint itself, not by a stray span nothing points at.
+    const describedBy = /<button[^>]*aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(describedBy).toBeDefined();
+    expect(html).toMatch(new RegExp(`<span id="${describedBy}"[^>]*>[^<]*Shift\\+F10`));
+  });
+
+  test("without a create menu, nothing mentions one", () => {
+    const html = renderToStaticMarkup(<PageHeader lead="Stránky" em="3 stránky"><Button>+ Nová stránka</Button></PageHeader>);
+    expect(html).not.toContain("Shift+F10");
+  });
+
+  test("a screen without an action still opens the create menu, by a visible button", () => {
+    const html = renderToStaticMarkup(<PageHeader lead="Nastavení" em="pramen@local" openCreateMenu={() => {}} />);
+    expect(html).toContain(">Vytvořit<");
+    expect(html).toContain('aria-haspopup="dialog"');
+  });
+});
+
+describe("CreateMenu", () => {
+  const destination = (id: string, kind: CreateDestination["kind"], label: string): CreateDestination => ({ id, kind, label: () => label, href: `/__admin/${id}?intent=create`, go: () => true });
+
+  test("site content comes first, everything else (an unknown kind included) under quick actions", () => {
+    expect(createGroup("page")).toBe("content");
+    expect(createGroup("collection")).toBe("content");
+    for (const kind of ["adminPage", "invite", "upload", "source", "somethingNew"]) expect(createGroup(kind)).toBe("quick");
+    const html = renderToStaticMarkup(
+      <CreateMenuBody destinations={[destination("invite", "invite", "Pozvat kolegu"), destination("type:article", "page", "Nový článek"), destination("x", "somethingNew", "Něco dalšího")]} />,
+    );
+    expect(html.indexOf("Obsah webu")).toBeLessThan(html.indexOf("Rychlé akce"));
+    expect(html.indexOf("Nový článek")).toBeLessThan(html.indexOf("Pozvat kolegu"));
+    expect(html).toContain("Něco dalšího");
+  });
+
+  test("every card is a real link to the destination's href", () => {
+    const html = renderToStaticMarkup(<CreateMenuBody destinations={[destination("type:article", "page", "Nový článek")]} />);
+    expect(html).toContain('href="/__admin/type:article?intent=create"');
+  });
+
+  test("an empty group is not drawn", () => {
+    const html = renderToStaticMarkup(<CreateMenuBody destinations={[destination("invite", "invite", "Pozvat kolegu")]} />);
+    expect(html).not.toContain("Obsah webu");
+    expect(html).toContain("Rychlé akce");
+  });
 });
 
 describe("DetailHeader", () => {
@@ -469,7 +528,7 @@ describe("gsEditor", () => {
   });
 
   test("a slot the theme leaves alone takes the project's module as it is", () => {
-    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "createMenu", "typeOverview"]);
+    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "typeOverview"]);
     expect(gsEditor({ slots: { mediaSources: "/project/src/admin/media-sources.ts" } }).slots.mediaSources).toBe("/project/src/admin/media-sources.ts");
     expect(gsEditor({ slots: { mediaSources: false } }).slots.mediaSources).toBeUndefined();
   });

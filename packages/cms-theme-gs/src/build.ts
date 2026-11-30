@@ -31,11 +31,9 @@ import { fileURLToPath } from "node:url";
  *   then the default (`null`) applies and Media opens on the grid.
  * - `mediaUpload` (a confirmation and queue before upload): not themed yet; the editor uploads
  *   at once, as before.
- * - `createMenu` is not themed YET: the theme's menu (and the header trigger that opens it)
- *   follows in its own change. Until then the default (`null`) applies: no menu, no trigger.
  * - `typeOverview` is not themed YET: the theme's overview follows in its own change. Until
  *   then the default (`null`) applies and a type's list opens as before. */
-export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "createMenu", "typeOverview"] as const satisfies readonly EditorSlot[];
+export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "typeOverview"] as const satisfies readonly EditorSlot[];
 
 /** The theme's module for each slot it fills. Every slot the editor has except
  * {@link GS_UNTHEMED_SLOTS}, so a release that adds one is a type error here (`satisfies`), not a
@@ -48,6 +46,7 @@ export const GS_SLOTS = {
   mediaGrid: "./media-grid.tsx",
   nav: "./nav.ts",
   account: "./account.tsx",
+  createMenu: "./create-menu.tsx",
 } as const satisfies Record<Exclude<EditorSlot, (typeof GS_UNTHEMED_SLOTS)[number]>, string>;
 
 /** The specifier a host stylesheet imports the theme's CSS by. */

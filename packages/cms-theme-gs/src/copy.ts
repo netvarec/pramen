@@ -66,6 +66,23 @@ export const en = {
   "home.stat.noDrafts": "No drafts, saved changes apply at once",
   "home.stat.files": { one: "file in the library", other: "files in the library" },
   "home.stat.filesDetail": "Images and documents",
+
+  // --- the create menu, and its trigger on the CTA pill
+  "createMenu.titleLead": "Let's",
+  "createMenu.titleEm": "create",
+  "createMenu.titleTail": "something new",
+  "createMenu.close": "Close",
+  "createMenu.group.content": "Site content",
+  "createMenu.group.quick": "Quick actions",
+  "createMenu.hint.content": "Open the form for something new.",
+  "createMenu.hint.screen": "Open this tool's form.",
+  "createMenu.hint.invite": "Invite a colleague to manage this website.",
+  "createMenu.hint.upload": "Upload files from your device.",
+  "createMenu.hint.source": "Import a file from another library.",
+  /** Read out with the pill's action: how to reach the menu from it. */
+  "createMenu.pillHint": "Hold, or press Shift+F10, for everything you can create.",
+  /** The pill's button on a screen with no action of its own: it opens the menu. */
+  "createMenu.open": "Create",
 };
 
 export const cs: Translation<typeof en> = {
@@ -117,6 +134,20 @@ export const cs: Translation<typeof en> = {
   "home.stat.noDrafts": "Bez konceptů, uložené změny platí hned",
   "home.stat.files": { one: "soubor v knihovně", few: "soubory v knihovně", many: "souboru v knihovně", other: "souborů v knihovně" },
   "home.stat.filesDetail": "Obrázky a dokumenty",
+
+  "createMenu.titleLead": "Pojďme",
+  "createMenu.titleEm": "vytvořit",
+  "createMenu.titleTail": "něco nového",
+  "createMenu.close": "Zavřít",
+  "createMenu.group.content": "Obsah webu",
+  "createMenu.group.quick": "Rychlé akce",
+  "createMenu.hint.content": "Otevřít formulář pro nový obsah.",
+  "createMenu.hint.screen": "Otevřít formulář tohoto nástroje.",
+  "createMenu.hint.invite": "Pozvat kolegu ke správě webu.",
+  "createMenu.hint.upload": "Nahrát soubory ze zařízení.",
+  "createMenu.hint.source": "Importovat soubor z jiné knihovny.",
+  "createMenu.pillHint": "Podržením nebo klávesami Shift+F10 otevřete vše, co můžete vytvořit.",
+  "createMenu.open": "Vytvořit",
 };
 
 export const copy = defineMessages({ en, cs });
