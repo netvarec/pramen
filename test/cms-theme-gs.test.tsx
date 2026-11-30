@@ -354,6 +354,15 @@ describe("HomeScreen", () => {
     expect(renderToStaticMarkup(<HomeScreen {...homeProps({ pageList: list })} />)).not.toContain("pooled-page-list");
   });
 
+  test("with a create menu, the dashboard's Start action is described by the menu's hint", () => {
+    const html = renderToStaticMarkup(<HomeScreen {...homeProps({ openCreateMenu: () => {} })} />);
+    const describedBy = /<button[^>]*aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(describedBy).toBeDefined();
+    expect(html).toMatch(new RegExp(`<span id="${describedBy}"[^>]*>[^<]*Shift\\+F10`));
+    expect(html).toMatch(/title="[^"]*Shift\+F10[^"]*"/);
+    expect(renderToStaticMarkup(<HomeScreen {...homeProps()} />)).not.toContain("Shift+F10");
+  });
+
   test("a collections-only deployment gets no page-list tiles", () => {
     const html = renderToStaticMarkup(<HomeScreen {...homeProps({ landing: { kind: "collection", slug: "clubs" }, collections: [{ slug: "clubs", label: "Klub", pluralLabel: "Kluby", fields: [] }] })} />);
     expect(html).not.toContain('href="/cms/type/akce"');
