@@ -55,6 +55,39 @@ export function sectionFromTabKey(key: string): string | null {
   return key.startsWith("section:") ? key.slice("section:".length) : null;
 }
 
+/**
+ * Where a tab of a type's list goes, as the query string to navigate to (`""` = the bare
+ * address), and whether it REPLACES the history entry.
+ *
+ * - `overview` (with `slots.typeOverview`): the bare address.
+ * - a section: `?section=<slug>`, keeping the rest of the query but the status filter.
+ * - a status tab: `?status=<key>`; "All" is the bare address, unless an overview owns it, then
+ *   `?status=all`.
+ *
+ * The overview and the sections are other SCREENS, so moving to or from one pushes an entry;
+ * a status change within the list is a filter, so it replaces one.
+ */
+export function typeTabTarget(key: string, active: string, opts: { overview: boolean; search: string }): { search: string; replace: boolean } {
+  const onScreen = sectionFromTabKey(active) !== null || active === "overview";
+  const section = sectionFromTabKey(key);
+  if (section !== null) return { search: searchWithSection(opts.search, section), replace: sectionFromTabKey(active) !== null };
+  if (key === "overview") return { search: "", replace: false };
+  return { search: key === "all" && !opts.overview ? "" : `?status=${encodeURIComponent(key)}`, replace: !onScreen };
+}
+
+/**
+ * The address an intent on the overview should move to, or `null` to stay. With an overview the
+ * bare address IS the overview, and the list (which delivers `?intent=create`) does not mount
+ * there; and once the intent is cleared, the bare address would bring the overview back over
+ * the dialog it opened. So an intent with no status goes to `?status=all`, keeping the rest.
+ */
+export function overviewIntentTarget(search: string): string | null {
+  const params = new URLSearchParams(search);
+  if (!params.get("intent") || params.has("status") || params.has(SECTION_PARAM)) return null;
+  params.set("status", "all");
+  return `?${params.toString()}`;
+}
+
 /** The query string for a section, keeping every other parameter except the status filter,
  * which belongs to the list the section replaces. */
 export function searchWithSection(search: string, slug: string): string {

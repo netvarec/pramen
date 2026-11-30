@@ -368,6 +368,32 @@ export interface MediaOverviewSlot {
   Component: ComponentType<MediaOverviewProps>;
 }
 
+// --- typeOverview --------------------------------------------------------------------------
+
+/**
+ * `slots.typeOverview`: the first tab under a content type's page list, before the status
+ * tabs and the sections (docs/decisions/0001, X5). Export `TypeOverview`, a component or
+ * `null` (the default: no overview, the list opens as before). When present it is the
+ * default view of `/types/:slug`, and "All" moves to `?status=all`.
+ */
+export interface TypeOverviewProps {
+  contentType: ContentType;
+  /** The status tabs this server can filter by, in the editor's order. EMPTY on a server
+   * without `pagesByStatus`: there `onStatus` with a status would land on the whole list. */
+  statuses: readonly PageStatusFilter[];
+  /** Go to the list filtered by one of `statuses`, or the whole list for `null`. */
+  onStatus(status: PageStatusFilter | null): void;
+  /** An href for a screen of the editor, mount prefix included. `{ intent: "create" }` on this
+   * type's own list (`href("type", { slug }, { intent: "create" })`) opens New page. */
+  href: (page: EditorPage, params?: Record<string, string>, opts?: HrefOptions) => string;
+  /** Navigate in-app. */
+  navigate: (page: EditorPage, params?: Record<string, string>) => void;
+}
+
+/** A status tab of a content type's page list (the editor's grouping of page statuses: drafts
+ * covers draft, review and rejected). A closed set: widening it later is an addition. */
+export type PageStatusFilter = "published" | "drafts" | "archived";
+
 // --- mediaSources --------------------------------------------------------------------------
 
 /**

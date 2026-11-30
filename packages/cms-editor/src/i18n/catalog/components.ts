@@ -15,6 +15,8 @@ export const en = {
   "pages.backToAll": "← all pages",
   /** Status tabs over a page list (see `PAGE_STATUS_TABS`). "Drafts" covers draft, in review
    * and rejected: everything not on the site and not filed away. */
+  /** The first tab under a content type's list when the deployment has `slots.typeOverview`. */
+  "pages.tab.overview": "Overview",
   "pages.tab.all": "All",
   "pages.tab.published": "Published",
   "pages.tab.drafts": "Drafts",
@@ -318,6 +320,7 @@ export const cs: Translation<typeof en> = {
   "pages.empty": "Zatím tu nic není. Vytvořte první záznam.",
   "pages.emptyNoTypes": "Zatím tu nic není. Nejdřív definujte typy bloků a typ obsahu (přes API nebo administraci).",
   "pages.backToAll": "← všechny stránky",
+  "pages.tab.overview": "Přehled",
   "pages.tab.all": "Vše",
   "pages.tab.published": "Publikované",
   "pages.tab.drafts": "Koncepty",

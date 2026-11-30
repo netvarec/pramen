@@ -123,6 +123,9 @@ export const EDITOR_SLOTS = {
   /** A menu of everything the caller can create, rendered once by the layout. Export
    * `CreateMenu` (`null` by default: no menu). */
   createMenu: { specifier: "../create-menu", from: "src/routes" },
+  /** The first tab under a content type's page list. Export `TypeOverview` (`null` by
+   * default: no overview). */
+  typeOverview: { specifier: "../type-overview", from: "src/routes" },
 } as const;
 
 export type EditorSlot = keyof typeof EDITOR_SLOTS;

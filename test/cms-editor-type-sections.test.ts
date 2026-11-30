@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { buildNav, type NavInput } from "../packages/cms-editor/src/nav";
-import { searchWithSection, sectionFromTabKey, sectionsOf, sectionTabKey, shownAsSection } from "../packages/cms-editor/src/type-sections";
+import { overviewIntentTarget, searchWithSection, sectionFromTabKey, sectionsOf, sectionTabKey, shownAsSection, typeTabTarget } from "../packages/cms-editor/src/type-sections";
 import { DEFAULT_CAPABILITIES, type AdminPageMeta, type ContentType } from "../packages/cms-editor/src/types";
 
 const TYPES: ContentType[] = [
@@ -74,5 +74,40 @@ describe("the main nav", () => {
   test("and stays in it whenever the parent list is not rendered", () => {
     expect(keys({ splitByType: false })).toContain("app:navigation");
     expect(keys({ hidePages: true })).toContain("app:navigation");
+  });
+});
+
+describe("where a tab of a type's list goes (typeTabTarget)", () => {
+  const none = { overview: false, search: "" };
+  const withOverview = { overview: true, search: "" };
+
+  test("without an overview, All is the bare address and a status change replaces", () => {
+    expect(typeTabTarget("all", "drafts", none)).toEqual({ search: "", replace: true });
+    expect(typeTabTarget("published", "all", none)).toEqual({ search: "?status=published", replace: true });
+  });
+
+  test("with an overview, the bare address is the overview and All names itself", () => {
+    expect(typeTabTarget("overview", "drafts", withOverview)).toEqual({ search: "", replace: false });
+    expect(typeTabTarget("all", "overview", withOverview)).toEqual({ search: "?status=all", replace: false });
+    expect(typeTabTarget("drafts", "all", withOverview)).toEqual({ search: "?status=drafts", replace: true });
+  });
+
+  test("moving between screens pushes, between sections replaces", () => {
+    expect(typeTabTarget(sectionTabKey("seo"), "all", { overview: false, search: "?status=drafts" })).toEqual({ search: "?section=seo", replace: false });
+    expect(typeTabTarget(sectionTabKey("nav"), sectionTabKey("seo"), none)).toEqual({ search: "?section=nav", replace: true });
+    expect(typeTabTarget("published", sectionTabKey("seo"), none)).toEqual({ search: "?status=published", replace: false });
+  });
+});
+
+describe("an intent on the overview (overviewIntentTarget)", () => {
+  test("moves to the whole list, keeping the rest of the query", () => {
+    expect(overviewIntentTarget("?intent=create")).toBe("?intent=create&status=all");
+    expect(overviewIntentTarget("?a=1&intent=create")).toBe("?a=1&intent=create&status=all");
+  });
+
+  test("stays where there is a status, a section, or no intent", () => {
+    expect(overviewIntentTarget("?intent=create&status=drafts")).toBeNull();
+    expect(overviewIntentTarget("?intent=create&section=seo")).toBeNull();
+    expect(overviewIntentTarget("")).toBeNull();
   });
 });
