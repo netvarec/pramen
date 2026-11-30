@@ -7,13 +7,11 @@
 import { createPage, useNavigate, useSearchParams } from "@buzola/router";
 import { Button } from "@podoba/react";
 import { useApp } from "../app-context";
-import { AdminPageView } from "../blockkit";
 import { WRAP } from "../chrome";
 import { ListHeader, Notice, PageList, pagesHidden, TypeTabs } from "../components";
 import { useI18n } from "../i18n";
 import { SECTION_PARAM, sectionsOf, sectionTabKey } from "../type-sections";
-import { adminPageKind } from "../types";
-import { PanelRoute } from "./admin-page";
+import { AdminScreen } from "./admin-page";
 
 export default createPage()
   .params({ slug: "string" })
@@ -59,13 +57,9 @@ export default createPage()
           <div className={WRAP}>
             <TypeTabs active={sectionTabKey(open.slug)} sections={sections} />
           </div>
-          {/* Keyed on the slug, as on `/apps/:slug`: the blocks, the form values and a panel's
-              state belong to one screen. */}
-          {adminPageKind(open) === "panel" ? (
-            <PanelRoute key={open.slug} slug={open.slug} />
-          ) : (
-            <AdminPageView api={api} key={open.slug} slug={open.slug} label={open.label} titled={false} onError={setError} />
-          )}
+          {/* Keyed on the slug, as on `/apps/:slug`: the blocks, the form values, a panel's
+              state and a delivered `?intent=` belong to one screen. */}
+          <AdminScreen key={open.slug} def={open} titled={false} />
         </>
       );
     }

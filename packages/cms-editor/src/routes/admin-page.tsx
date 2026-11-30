@@ -23,14 +23,14 @@ import { searchWithSection, shownAsSection } from "../type-sections";
 import { PanelBoundary } from "../panel-boundary";
 import { getPanel, panelRefusal, panelsSettled, panelsVersion, subscribePanels, type PanelProps } from "../panels";
 import { useTheme } from "../theme";
-import { adminPageKind } from "../types";
+import { adminPageKind, type AdminPageMeta } from "../types";
 import { Button } from "@podoba/react";
 
 export default createPage()
   .params({ slug: "string" })
   .route("/apps/:slug")
   .render(function AdminPageRoute({ params }) {
-    const { api, adminPages, adminPagesReady, contentTypes, contentTypesFailed, cms, setError } = useApp();
+    const { adminPages, adminPagesReady, contentTypes, contentTypesFailed, cms } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
     const { t } = useI18n();
@@ -48,26 +48,11 @@ export default createPage()
       const hash = typeof window === "undefined" ? "" : window.location.hash;
       router.navigate(`${router.stripBasePath(router.buildPagePath("type", { slug: parent }))}${searchWithSection(search, def.slug)}${hash}`, { replace: true });
     }, [asSection, parent, def?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
-    // `?intent=<name>` (docs/decisions/0001, X7): delivered only when the screen declares it
-    // for this caller (the server already filtered `intents`), and only once the list is in, so
-    // a deep link does not lose its intent to a still-loading list. Cleared from the URL at
-    // delivery; `seq` makes the same intent twice two deliveries. Bound to the slug it arrived
-    // on: buzola keeps this route instance across a params-only change, so an unbound delivery
-    // would follow the user to the next screen and open ITS form unasked. While the screen
-    // redirects to its section it WAITS, and so it does while a screen that declares a section
-    // cannot yet tell (the content types are still loading): the redirect carries the query
-    // along, and the section's address delivers it.
-    const [received, setReceived] = useState<{ slug: string; name: string; seq: number } | null>(null);
-    const seq = useRef(0);
-    const slug = params.slug;
+    // A screen that declares a section cannot tell where it renders until the content types
+    // are in; rendering it here meanwhile would hand it an `?intent=` its section's address is
+    // about to receive. A failed load is decided: the screen then stays here.
     const sectionUndecided = def?.section !== undefined && contentTypes === null && !contentTypesFailed;
-    useIntent((def?.intents ?? []).map((i) => i.name), (name) => setReceived({ slug, name, seq: ++seq.current }), adminPagesReady && !asSection && !sectionUndecided ? true : "pending");
-    // Dropped on leaving the screen too, or coming back to it would deliver the old one again.
-    useEffect(() => setReceived((r) => (r && r.slug !== slug ? null : r)), [slug]);
-    // Memoized: a panel may run an effect on `intent`, which must not fire on every render.
-    const delivered = useMemo(() => (received && received.slug === slug ? { name: received.name, seq: received.seq } : null), [received, slug]);
-    const clearIntent = useCallback(() => setReceived(null), []);
-    if (asSection) return <Notice>{t("common.loading")}</Notice>;
+    if (asSection || sectionUndecided) return <Notice>{t("common.loading")}</Notice>;
 
     // `listAdminPages` is role-FILTERED server-side, so an absent slug means either "still
     // loading" or "not yours / not registered", and the two are told apart by whether the
@@ -79,12 +64,34 @@ export default createPage()
         </Notice>
       );
     }
-    if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} intent={delivered} clearIntent={clearIntent} />;
-    // Keyed on the slug so switching between two pages REMOUNTS the view: buzola renders the
-    // same component instance across a params-only change, and the blocks, the form values
-    // and any toast all belong to one page.
-    return <AdminPageView api={api} key={def.slug} slug={def.slug} label={def.label} intent={delivered} onError={setError} />;
+    // Keyed on the slug so switching between two screens REMOUNTS it: buzola renders the same
+    // component instance across a params-only change, and the blocks, the form values, any
+    // toast and a delivered intent all belong to one screen.
+    return <AdminScreen key={def.slug} def={def} />;
   });
+
+/**
+ * One custom screen, a panel or a Block Kit page, and its `?intent=<name>` (docs/decisions/0001,
+ * X7). Shared by `/apps/:slug` and a section under a content type's list (`/types/:slug`), so a
+ * create menu's link reaches the screen at either address.
+ *
+ * The intent is delivered only when the screen declares it for this caller (the server already
+ * filtered `intents`), cleared from the URL at delivery, and `seq` makes the same intent twice
+ * two deliveries. Callers mount this only once the listing is in and the screen is where it
+ * renders, and key it on the slug: that is what binds a delivery to one screen (buzola keeps a
+ * route instance across a params-only change, so a delivery held by the route would follow the
+ * user to the next screen and open ITS form unasked), and why it needs no "pending" state.
+ */
+export function AdminScreen({ def, titled = true }: { def: AdminPageMeta; titled?: boolean }) {
+  const { api, setError } = useApp();
+  const [delivered, setDelivered] = useState<{ name: string; seq: number } | null>(null);
+  const seq = useRef(0);
+  useIntent((def.intents ?? []).map((i) => i.name), (name) => setDelivered({ name, seq: ++seq.current }));
+  // Stable, so a panel may depend on it in an effect.
+  const clearIntent = useCallback(() => setDelivered(null), []);
+  if (adminPageKind(def) === "panel") return <PanelRoute slug={def.slug} intent={delivered} clearIntent={clearIntent} />;
+  return <AdminPageView api={api} slug={def.slug} label={def.label} titled={titled} intent={delivered} onError={setError} />;
+}
 
 /**
  * A panel: the component the deployment's own bundle registered for this slug.
