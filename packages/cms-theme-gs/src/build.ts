@@ -30,8 +30,10 @@ import { fileURLToPath } from "node:url";
  * - `mediaOverview` is not themed YET: the theme's overview follows in its own change. Until
  *   then the default (`null`) applies and Media opens on the grid.
  * - `mediaUpload` (a confirmation and queue before upload): not themed yet; the editor uploads
- *   at once, as before. */
-export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview", "mediaUpload"] as const satisfies readonly EditorSlot[];
+ *   at once, as before.
+ * - `createMenu` is not themed YET: the theme's menu (and the header trigger that opens it)
+ *   follows in its own change. Until then the default (`null`) applies: no menu, no trigger. */
+export const GS_UNTHEMED_SLOTS = ["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "createMenu"] as const satisfies readonly EditorSlot[];
 
 /** The theme's module for each slot it fills. Every slot the editor has except
  * {@link GS_UNTHEMED_SLOTS}, so a release that adds one is a type error here (`satisfies`), not a

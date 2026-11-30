@@ -16,6 +16,7 @@ import { collectionCountForms, collectionNewButton, declaredCreateDescription, d
 import { listSummary, LoadFailed, rowLabel, usePagedList, type ListPhase } from "./list-state";
 import { useCrumb } from "./breadcrumb";
 import { PageHeader } from "./page-header";
+import { withCreateMenu } from "./create-menu-context";
 import { DetailHeader } from "./detail-header";
 import { MediaGrid, MediaLibraryEmpty } from "./media-grid";
 import { editorCall, libraryImported, mediaSourceActions, MediaSourceDialog } from "./media-source-ui";
@@ -204,8 +205,8 @@ export function homeLanding(input: { hidePages: boolean; collections: Collection
 
 
 /** The library screens' header. See `page-header.tsx`; `Hero` stays as the local name the
- * five call sites below already use. */
-const Hero = PageHeader;
+ * five call sites below already use. Handed the create menu's opener when there is one. */
+const Hero = withCreateMenu(PageHeader);
 
 /** The same header for a route module: `slots.pageHeader` is bound to imports from `src`, so a
  * route importing `../page-header` itself would get the editor's default whatever the theme

@@ -111,6 +111,9 @@ export interface PageHeaderProps {
    * state. Media also passes the hidden `<input type="file">` its upload button drives, so
    * render every child, not just the buttons. */
   children?: ReactNode;
+  /** Open the create menu (`slots.createMenu`). Absent when the deployment has none, so a
+   * header renders its trigger only when there is something to open. */
+  openCreateMenu?: () => void;
 }
 
 // --- home ----------------------------------------------------------------------------------
@@ -166,6 +169,42 @@ export interface HomeScreenProps {
   navigate: (page: EditorPage, params?: Record<string, string>) => void;
   /** Show a message in the chrome's error banner; `""` clears it. */
   onError: (message: string) => void;
+  /** Open the create menu (`slots.createMenu`). Absent when the deployment has none. */
+  openCreateMenu?: () => void;
+}
+
+// --- createMenu ----------------------------------------------------------------------------
+
+/** One place the create menu can send the reader: a screen, opened with a create intent. */
+export interface CreateDestination {
+  /** Stable: `"type:<slug>"`, `"pages"` (the pooled page list), `"collection:<slug>"`,
+   * `"app:<slug>:<intent>"`, `"invite"`. */
+  id: string;
+  /** The group it belongs to. More kinds may appear in later releases; render an unknown one
+   * by its `label`. */
+  kind: "page" | "collection" | "adminPage" | "invite" | "upload" | "source" | (string & {});
+  /** Already translated ("New article"), evaluated at render so it follows the language. */
+  label(): string;
+  /** Mount prefix and intent included, for a real `<a>`. */
+  href: string;
+  /** Navigate through the unsaved-changes guard; returns whether it went (false when the
+   * reader chose to stay), like `AccountMenuRow.onSelect`. Closes the menu when it went. */
+  go(): boolean;
+}
+
+/**
+ * `slots.createMenu`: a menu of everything this caller can create, across content types,
+ * collections, admin screens and users. Export `CreateMenu`; the editor's default exports
+ * `null`, and then there is no menu and no `openCreateMenu` anywhere.
+ *
+ * The editor computes `destinations` (roles and capabilities already applied: what the caller
+ * may not create is absent) and renders the menu ONCE at layout level, so it is a modal or a
+ * sheet; there is no anchor to pop over. A `go()` that went also closes the menu.
+ */
+export interface CreateMenuProps {
+  destinations: CreateDestination[];
+  isOpen: boolean;
+  onOpenChange(open: boolean): void;
 }
 
 // --- detailHeader --------------------------------------------------------------------------

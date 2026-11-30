@@ -77,6 +77,9 @@ const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  *   (`MediaUploadProps`), e.g. a confirmation and a queue with retry. A component or `null`;
  *   the default is `null`, the editor uploading at once. Used by the Media screen and the media
  *   field's picker (docs/decisions/0001, X3).
+ * - `createMenu`: a menu of everything the caller can create (`CreateMenuProps`), rendered once
+ *   by the layout as a modal or sheet. The editor decides the destinations; the default exports
+ *   `null`, and then no header is handed `openCreateMenu`.
  *
  * What is deliberately NOT here:
  *
@@ -117,6 +120,9 @@ export const EDITOR_SLOTS = {
   /** What happens between choosing files and their being uploaded (a confirmation, a queue).
    * Export `MediaUpload`, a component or `null`. */
   mediaUpload: { specifier: "./media-upload", from: "src" },
+  /** A menu of everything the caller can create, rendered once by the layout. Export
+   * `CreateMenu` (`null` by default: no menu). */
+  createMenu: { specifier: "../create-menu", from: "src/routes" },
 } as const;
 
 export type EditorSlot = keyof typeof EDITOR_SLOTS;

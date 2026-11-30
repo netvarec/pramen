@@ -15,10 +15,14 @@
 // third shape means writing a component, not re-deriving state.
 
 import { Outlet, useNavigate, useRoute, useRouter, type BuzolaPageMap } from "@buzola/router";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { guardNavigation, useApp } from "../app-context";
 import { BreadcrumbProvider, NavSectionProvider } from "../breadcrumb";
 import { CHROME_LAYOUT } from "../chrome";
+import { createRoutes } from "../create-destinations";
+import { CreateMenu } from "../create-menu";
+import { OpenCreateMenuContext } from "../create-menu-context";
+import { withIntent } from "../intents";
 import { ErrorBanner, SidebarChrome } from "../chrome-sidebar";
 import { TopbarChrome } from "../chrome-topbar";
 import type { AccountMenuEntry, ChromeProps, NavRoute } from "../chrome-shared";
@@ -27,7 +31,7 @@ import { opensInSameTab } from "../mount";
 import { setTheme, useTheme } from "../theme";
 import { accountMenuFor, activeNavKey, applyNavTransform, buildNav, navSections, navSectionsAreLabelled, readAccountMenuConfig, resolveAccountMenu, type AccountMenuHost, type ExtraNavLink } from "../nav";
 import { navHooks } from "../nav-hooks";
-import type { EditorPage, NavContext } from "../slots";
+import type { CreateDestination, EditorPage, NavContext } from "../slots";
 
 /** `EditorPage` (the public contract's list of screens, in `slots.ts`) and the router's own
  * page map must be the same set, in BOTH directions: a page missing from the contract cannot
@@ -47,7 +51,7 @@ const CONFIGURED_ACCOUNT_MENU = resolveAccountMenu(readAccountMenuConfig(globalT
 export { segmentAt } from "../nav";
 
 export default function RootLayout() {
-  const { isAdmin, me, collections, adminPages, contentTypes, cms, error, reconfigure, confirmNavigation } = useApp();
+  const { isAdmin, me, collections, adminPages, contentTypes, cms, cmsReady, error, reconfigure, confirmNavigation } = useApp();
   const navigate = useNavigate();
   const { pathname } = useRoute();
   const router = useRouter();
@@ -97,6 +101,9 @@ export default function RootLayout() {
   const sectionCrumb: NavRoute | undefined = activeEntry?.kind === "route" ? activeEntry : undefined;
   // …and the detail half, published by whatever screen is mounted (see `breadcrumb.tsx`).
   const [crumb, setCrumb] = useState<string | null>(null);
+  // Whether the create menu is open (below). The opener is stable so a header's memo holds.
+  const [createOpen, setCreateOpen] = useState(false);
+  const openMenu = useCallback(() => setCreateOpen(true), []);
 
   // See `opensInSameTab`. The rules live in `mount.ts` beside the containment they depend
   // on; what this supplies is the URL the BROWSER will resolve a relative href against: the
@@ -161,7 +168,33 @@ export default function RootLayout() {
     ),
   };
 
+  // The create menu (`slots.createMenu`, docs/decisions/0001, X7): rendered ONCE, here, with
+  // the destinations decided in `create-destinations.ts`. With no slot (the default) or nothing
+  // this caller can create, there is no menu and no opener, so no header shows a trigger.
+  const destinations: CreateDestination[] = CreateMenu
+    ? createRoutes({ contentTypes, collections, adminPages, isAdmin, canEdit: cms.canEdit, cmsReady, hidePages, splitByType }).map((r) => {
+        const href = withIntent(router.buildPagePath(r.page, r.params), r.intent);
+        return {
+          id: r.id,
+          kind: r.kind,
+          label: r.label,
+          href,
+          go: () => {
+            const went = guarded(() => router.navigate(router.stripBasePath(href)))();
+            if (went) setCreateOpen(false);
+            return went;
+          },
+        };
+      })
+    : [];
+  const openCreateMenu = CreateMenu && destinations.length > 0 ? openMenu : undefined;
+
   // The metrics every sticky offset below the chrome is measured against come from `app.css`,
   // keyed off the root attribute `main.tsx` writes; see `chrome.ts`.
-  return CHROME_LAYOUT === "topbar" ? <TopbarChrome {...chrome} /> : <SidebarChrome {...chrome} />;
+  return (
+    <OpenCreateMenuContext.Provider value={openCreateMenu}>
+      {CHROME_LAYOUT === "topbar" ? <TopbarChrome {...chrome} /> : <SidebarChrome {...chrome} />}
+      {CreateMenu && openCreateMenu ? <CreateMenu destinations={destinations} isOpen={createOpen} onOpenChange={setCreateOpen} /> : null}
+    </OpenCreateMenuContext.Provider>
+  );
 }
