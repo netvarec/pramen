@@ -11,12 +11,13 @@
 // through `go()`, the editor's guarded navigation, which also closes the menu when it went.
 //
 // The trigger is the CTA pill on every header (`page-header.tsx`, `home.tsx`): GS opens this menu
-// with a long press on the pill or Shift+F10, as podoba's `CtaPill onOpenMenu` does, and a header
-// with no action of its own shows a button that opens it.
+// with a long press on the pill or Shift+F10, as podoba's `CtaPill onOpenMenu` does. That is an
+// accelerator where the header has an action of its own (its tooltip and description say so);
+// a header with no action of its own shows a button that opens the menu.
 
 import { CreateMenuDialog, FileTextIcon, FolderIcon, ImageIcon, PencilIcon, PlusIcon, UploadIcon, UserIcon } from "@podoba/react";
 import type { CreateDestination, CreateMenuProps } from "@pramen/cms-editor/slots";
-import type { MouseEvent, ReactNode } from "react";
+import { useId, type MouseEvent, type ReactNode } from "react";
 import { copy } from "./copy";
 
 type Group = "content" | "quick";
@@ -97,14 +98,20 @@ export function CreateMenuBody({ destinations }: Pick<CreateMenuProps, "destinat
   const groups = (["content", "quick"] as const)
     .map((id) => ({ id, title: copy.t(`createMenu.group.${id}`), items: destinations.filter((d) => createGroup(d.kind) === id) }))
     .filter((group) => group.items.length > 0);
-  return groups.map((group) => (
-    <section key={group.id} aria-label={group.title} className="mb-8">
-      <h3 className="mb-4 text-heading5 font-medium text-fg">{group.title}</h3>
+  return groups.map((group) => <Group key={group.id} title={group.title} items={group.items} />);
+}
+
+/** One group, a region named by its own heading. */
+function Group({ title, items }: { title: string; items: CreateDestination[] }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="mb-8">
+      <h3 id={id} className="mb-4 text-heading5 font-medium text-fg">{title}</h3>
       <ul className="m-0 grid list-none grid-cols-4 gap-2 p-0 md:grid-cols-12 md:gap-4">
-        {group.items.map((destination) => <Card key={destination.id} destination={destination} />)}
+        {items.map((destination) => <Card key={destination.id} destination={destination} />)}
       </ul>
     </section>
-  ));
+  );
 }
 
 export function CreateMenu({ destinations, isOpen, onOpenChange }: CreateMenuProps) {

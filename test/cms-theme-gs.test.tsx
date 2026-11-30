@@ -416,9 +416,13 @@ describe("PageHeader", () => {
 
   test("with a create menu, the pill says how to open it from its action", () => {
     const html = renderToStaticMarkup(<PageHeader lead="Stránky" em="3 stránky" openCreateMenu={() => {}}><Button>+ Nová stránka</Button></PageHeader>);
-    expect(html).toContain("Shift+F10");
-    expect(html).toContain('aria-keyshortcuts="Shift+F10"');
     expect(html).toContain("+ Nová stránka");
+    // A tooltip for a mouse, on a wrapper (react-aria's Button drops `title`).
+    expect(html).toMatch(/title="[^"]*Shift\+F10[^"]*"/);
+    // The action is described by the hint itself, not by a stray span nothing points at.
+    const describedBy = /<button[^>]*aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(describedBy).toBeDefined();
+    expect(html).toMatch(new RegExp(`<span id="${describedBy}"[^>]*>[^<]*Shift\\+F10`));
   });
 
   test("without a create menu, nothing mentions one", () => {
