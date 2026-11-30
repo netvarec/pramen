@@ -76,8 +76,8 @@ there are no backward-compatibility guarantees yet.
   checked for a duplicate and then inserted; on D1 those are two statements, so two
   registrations of the same upload that overlapped (a retry while the first was still running)
   could both pass the check and leave two rows on one object, and purging either deleted the
-  other's bytes. The second insert now fails on the index and is answered like any duplicate
-  (400). A new `cmsMigrations` entry (`cms:2026-11-28-media-file-key`) fills the column for
+  other's bytes. The second insert now fails on the index and is answered like any repeated
+  registration: the existing row (`existing: true`) when the caller can read it, else a 409. A new `cmsMigrations` entry (`cms:2026-11-28-media-file-key`) fills the column for
   existing rows: where a store already holds such a pair, only the oldest row gets the key and
   the others stay NULL, so the backfill cannot fail the boot, and logs how many it left.
   Purging either row of such a leftover pair still deletes the shared file, as before.

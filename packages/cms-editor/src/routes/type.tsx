@@ -11,10 +11,15 @@ import { useEffect } from "react";
 import { useApp } from "../app-context";
 import { searchWithoutIntent, withIntent } from "../intents";
 import { WRAP } from "../chrome";
-import { ListHeader, Notice, PageList, pagesHidden, TypeTabs } from "../components";
+import { ListHeader, Notice, PAGE_STATUS_TABS, PageList, pagesHidden, TypeTabs } from "../components";
+import type { PageStatusFilter } from "../slots";
 import { useI18n } from "../i18n";
 import { overviewIntentTarget, SECTION_PARAM, sectionsOf, sectionTabKey } from "../type-sections";
 import { AdminScreen } from "./admin-page";
+
+/** The status filters an overview may link to: the list's own tabs but "All", in their order,
+ * so a tab added there reaches the overview too. */
+const STATUS_FILTERS: PageStatusFilter[] = PAGE_STATUS_TABS.flatMap((tab) => (tab.key === "all" ? [] : [tab.key]));
 
 export default createPage()
   .params({ slug: "string" })
@@ -101,7 +106,7 @@ export default createPage()
             <TypeOverview
               key={type.slug}
               contentType={type}
-              statuses={cms.pagesByStatus ? ["published", "drafts", "archived"] : []}
+              statuses={cms.pagesByStatus ? STATUS_FILTERS : []}
               onStatus={(status) => router.navigate(`${listPath}?status=${status ?? "all"}`)}
               href={(page, params, opts) => (opts?.intent ? withIntent(router.buildPagePath(page as never, params as never), opts.intent) : router.buildPagePath(page as never, params as never))}
               navigate={(page, params) => navigate(page as never, (params ? { params } : undefined) as never)}
