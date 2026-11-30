@@ -21,6 +21,11 @@ there are no backward-compatibility guarantees yet.
   Every CTA pill (list headers, Media, the dashboard) opens it on a long press or Shift+F10, and
   a header with no action of its own gets a "Create" button for it. Without destinations the
   editor hands no `openCreateMenu`, and nothing changes.
+- **The GS upload dialog (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaUpload` with
+  podoba's `SettingsDialogSurface`: the chosen files with their size and state, uploaded one
+  after another once confirmed, a failed file kept with the server's message and a retry, and a
+  drop zone when opened with no files. Uploads on Media and in a media field's picker now ask
+  first under the theme.
 - **Media library views (`@pramen/cms-editor`; docs/decisions/0001, X2).** The view is in the
   URL (`?view=overview|all|<kind>`), so a reload keeps it. `slots.mediaOverview` (default
   `null`) is a first view before a kind is chosen, handed `recent`, `count` (with the server's

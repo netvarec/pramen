@@ -28,6 +28,7 @@ import { MediaGrid, MediaLibraryEmpty } from "../packages/cms-theme-gs/src/media
 import { composeNav, gsAccountMenu, gsNavHooks, gsTransformNav, navHooks, type NavStep } from "../packages/cms-theme-gs/src/nav";
 import { PageHeader } from "../packages/cms-theme-gs/src/page-header";
 import { CreateMenuBody, createGroup } from "../packages/cms-theme-gs/src/create-menu";
+import { formatSize, pendingOf, UploadList, type UploadItem } from "../packages/cms-theme-gs/src/media-upload";
 
 // The theme's podoba (0.0.42), the one its components import: the repo root has none, and the
 // editor pins an older one. `PageHeader` recognises the editor's buttons by identity, so the
@@ -499,6 +500,48 @@ describe("AccountMenu", () => {
   });
 });
 
+describe("the upload dialog", () => {
+  const file = (name: string, size: number) => new File([new Uint8Array(size)], name, { type: "image/png" });
+  const items: UploadItem[] = [
+    { id: 1, file: file("a.png", 2048), status: "done" },
+    { id: 2, file: file("b.png", 10), status: "failed", error: "Soubor je příliš velký" },
+    { id: 3, file: file("c.png", 10), status: "waiting" },
+    { id: 4, file: file("d.png", 10), status: "uploading" },
+  ];
+
+  test("only what is not uploaded yet is sent again, in the order chosen", () => {
+    expect(pendingOf(items).map((item) => item.id)).toEqual([2, 3]);
+  });
+
+  test("every file shows its size and state, and a failed one the server's message", () => {
+    const html = renderToStaticMarkup(<UploadList items={items} />);
+    expect(html).toContain("a.png");
+    expect(html).toContain("2 KB");
+    expect(html).toContain("Nahráno");
+    expect(html).toContain("Selhalo");
+    expect(html).toContain("Soubor je příliš velký");
+    expect(html).toContain("Čeká");
+    expect(html).toContain("Nahrávám…");
+  });
+
+  test("a file can be removed before it is sent, never after, and not while the queue runs", () => {
+    const html = renderToStaticMarkup(<UploadList items={items} onRemove={() => {}} />);
+    expect(html).not.toContain("Odebrat a.png");
+    expect(html).toContain("Odebrat b.png");
+    expect(html).toContain("Odebrat c.png");
+    // The dialog passes no `onRemove` while uploading.
+    expect(renderToStaticMarkup(<UploadList items={items} />)).not.toContain("Odebrat");
+  });
+
+  test("sizes read in the editor's language", () => {
+    expect(formatSize(512)).toBe("512 B");
+    expect(formatSize(1536)).toBe("2 KB");
+    expect(formatSize(2.5 * 1024 * 1024)).toBe("2,5 MB");
+    // Just under a megabyte rounds to 1024 KB, which reads as a megabyte.
+    expect(formatSize(1_048_064)).toBe("1 MB");
+  });
+});
+
 describe("media", () => {
   test("the grid renders every tile with its name and size, and a non-image by its extension", () => {
     const tile = { id: "m1", filename: "report.pdf", size: 1024, sizeLabel: "1 KB", ext: "PDF", contentType: "application/pdf", src: null, alt: "", selected: false, onOpen: () => {} };
@@ -528,7 +571,7 @@ describe("gsEditor", () => {
   });
 
   test("a slot the theme leaves alone takes the project's module as it is", () => {
-    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "mediaUpload", "typeOverview"]);
+    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "mediaOverview", "typeOverview"]);
     expect(gsEditor({ slots: { mediaSources: "/project/src/admin/media-sources.ts" } }).slots.mediaSources).toBe("/project/src/admin/media-sources.ts");
     expect(gsEditor({ slots: { mediaSources: false } }).slots.mediaSources).toBeUndefined();
   });

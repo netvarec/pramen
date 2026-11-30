@@ -83,6 +83,30 @@ export const en = {
   "createMenu.pillHint": "Hold, or press Shift+F10, for everything you can create.",
   /** The pill's button on a screen with no action of its own: it opens the menu. */
   "createMenu.open": "Create",
+
+  // --- the upload dialog: confirm, then a queue
+  "upload.titleLead": "Upload",
+  "upload.titleEm": "files to the library.",
+  "upload.description": "Check the files you chose. They upload one after another when you confirm.",
+  "upload.close": "Close",
+  "upload.cancel": "Cancel",
+  "upload.stop": "Stop",
+  "upload.stopping": "Stopping…",
+  "upload.start": { one: "Upload {count} file", other: "Upload {count} files" },
+  "upload.retry": "Try again",
+  "upload.progress": "Uploading {name} ({current}/{total})…",
+  "upload.failedSummary": {
+    one: "{count} file could not be uploaded. Files that finished are already in the library.",
+    other: "{count} files could not be uploaded. Files that finished are already in the library.",
+  },
+  "upload.failedUnknown": "The upload failed.",
+  "upload.status.waiting": "Waiting",
+  "upload.status.uploading": "Uploading…",
+  "upload.status.done": "Uploaded",
+  "upload.status.failed": "Failed",
+  "upload.remove": "Remove {name}",
+  "upload.drop": "Drag files here, or",
+  "upload.choose": "Choose files",
 };
 
 export const cs: Translation<typeof en> = {
@@ -148,6 +172,31 @@ export const cs: Translation<typeof en> = {
   "createMenu.hint.source": "Importovat soubor z jiné knihovny.",
   "createMenu.pillHint": "Podržením nebo klávesami Shift+F10 otevřete vše, co můžete vytvořit.",
   "createMenu.open": "Vytvořit",
+
+  "upload.titleLead": "Nahrajte",
+  "upload.titleEm": "soubory do knihovny.",
+  "upload.description": "Zkontrolujte vybrané soubory. Po potvrzení se nahrají jeden po druhém.",
+  "upload.close": "Zavřít",
+  "upload.cancel": "Zrušit",
+  "upload.stop": "Zastavit",
+  "upload.stopping": "Zastavuji…",
+  "upload.start": { one: "Nahrát {count} soubor", few: "Nahrát {count} soubory", many: "Nahrát {count} souboru", other: "Nahrát {count} souborů" },
+  "upload.retry": "Zkusit znovu",
+  "upload.progress": "Nahrávám {name} ({current}/{total})…",
+  "upload.failedSummary": {
+    one: "{count} soubor se nepodařilo nahrát. Dokončené soubory už jsou v knihovně.",
+    few: "{count} soubory se nepodařilo nahrát. Dokončené soubory už jsou v knihovně.",
+    many: "{count} souboru se nepodařilo nahrát. Dokončené soubory už jsou v knihovně.",
+    other: "{count} souborů se nepodařilo nahrát. Dokončené soubory už jsou v knihovně.",
+  },
+  "upload.failedUnknown": "Nahrání se nepodařilo.",
+  "upload.status.waiting": "Čeká",
+  "upload.status.uploading": "Nahrávám…",
+  "upload.status.done": "Nahráno",
+  "upload.status.failed": "Selhalo",
+  "upload.remove": "Odebrat {name}",
+  "upload.drop": "Přetáhněte soubory sem, nebo",
+  "upload.choose": "Vybrat soubory",
 };
 
 export const copy = defineMessages({ en, cs });
