@@ -389,8 +389,8 @@ export interface TypeOverviewProps {
    * real `<a>`. ABSENT for a caller who may not author (`cms.canEdit`, e.g. reviewer-only) and
    * while the capabilities are unknown, so an overview never offers a create it would refuse. */
   createHref?: string;
-  /** An href for a screen of the editor, mount prefix included. `{ intent: "create" }` on this
-   * type's own list (`href("type", { slug }, { intent: "create" })`) opens New page. */
+  /** An href for a screen of the editor, mount prefix included. For New page use `createHref`,
+   * which is present only for a caller allowed to create. */
   href: (page: EditorPage, params?: Record<string, string>, opts?: HrefOptions) => string;
   /** Navigate in-app. */
   navigate: (page: EditorPage, params?: Record<string, string>) => void;
