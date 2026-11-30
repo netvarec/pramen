@@ -385,8 +385,12 @@ export interface TypeOverviewProps {
   statuses: readonly PageStatusFilter[];
   /** Go to the list filtered by one of `statuses`, or the whole list for `null`. */
   onStatus(status: PageStatusFilter | null): void;
-  /** An href for a screen of the editor, mount prefix included. `{ intent: "create" }` on this
-   * type's own list (`href("type", { slug }, { intent: "create" })`) opens New page. */
+  /** This type's list opened with New page (mount prefix and `?intent=create` included), for a
+   * real `<a>`. ABSENT for a caller who may not author (`cms.canEdit`, e.g. reviewer-only) and
+   * while the capabilities are unknown, so an overview never offers a create it would refuse. */
+  createHref?: string;
+  /** An href for a screen of the editor, mount prefix included. For New page use `createHref`,
+   * which is present only for a caller allowed to create. */
   href: (page: EditorPage, params?: Record<string, string>, opts?: HrefOptions) => string;
   /** Navigate in-app. */
   navigate: (page: EditorPage, params?: Record<string, string>) => void;

@@ -29,6 +29,7 @@ import { composeNav, gsAccountMenu, gsNavHooks, gsTransformNav, navHooks, type N
 import { PageHeader } from "../packages/cms-theme-gs/src/page-header";
 import { kindFooter, mediaOverview, OVERVIEW_KINDS, summaryFile, summaryTitle } from "../packages/cms-theme-gs/src/media-overview";
 import { CreateMenuBody, createGroup } from "../packages/cms-theme-gs/src/create-menu";
+import { newEntryLabel, TypeOverview } from "../packages/cms-theme-gs/src/type-overview";
 import { formatSize, pendingOf, UploadList, type UploadItem } from "../packages/cms-theme-gs/src/media-upload";
 
 // The theme's podoba (0.0.42), the one its components import: the repo root has none, and the
@@ -448,6 +449,43 @@ describe("PageHeader", () => {
   });
 });
 
+describe("TypeOverview", () => {
+  const type: ContentType = { id: "t-article", name: "Články", slug: "article" };
+  const href = (page: string, params?: Record<string, string>, opts?: { intent?: string }) => `/cms/${page}/${params?.slug ?? ""}${opts?.intent ? `?intent=${opts.intent}` : ""}`;
+  const props = { contentType: type, onStatus: () => {}, href, navigate: () => {}, createHref: "/cms/type/article?intent=create" };
+
+  test("a caller who may not author (no `createHref`) gets no new-entry tile", () => {
+    const { createHref: _omit, ...reader } = props;
+    const html = renderToStaticMarkup(<TypeOverview {...reader} statuses={["published"]} />);
+    expect(html).not.toContain("intent=create");
+    expect(html).toContain("Publikované");
+  });
+
+  test("the whole list, a new entry by a real link with the create intent, and a tile per status the server filters by", () => {
+    const html = renderToStaticMarkup(<TypeOverview {...props} statuses={["published", "drafts", "archived"]} />);
+    expect(html).toContain("Články");
+    expect(html).toContain('href="/cms/type/article?intent=create"');
+    expect(html).toContain("Publikované");
+    expect(html).toContain("Koncepty");
+    expect(html).toContain("Archivované");
+  });
+
+  test("without status filtering on the server, no status tile (it would land on the whole list)", () => {
+    const html = renderToStaticMarkup(<TypeOverview {...props} statuses={[]} />);
+    expect(html).toContain('href="/cms/type/article?intent=create"');
+    expect(html).not.toContain("Publikované");
+  });
+
+  test("the new-entry tile speaks the type's declared words, else the editor's", () => {
+    const t = (_key: "createMenu.pageOf", vars: { lower: string }) => `Nový obsah: ${vars.lower}`;
+    expect(newEntryLabel({ ...type, labels: { newItem: "Nový článek" } }, t)).toBe("Nový článek");
+    expect(newEntryLabel(type, t)).toBe("Nový obsah: články");
+    // Labels arrive as JSON: anything but a non-empty string falls back.
+    expect(newEntryLabel({ ...type, labels: { newItem: 5 as unknown as string } }, t)).toBe("Nový obsah: články");
+    expect(newEntryLabel({ ...type, labels: { newItem: "  " } }, t)).toBe("Nový obsah: články");
+  });
+});
+
 describe("CreateMenu", () => {
   const destination = (id: string, kind: CreateDestination["kind"], label: string): CreateDestination => ({ id, kind, label: () => label, href: `/__admin/${id}?intent=create`, go: () => true });
 
@@ -604,7 +642,7 @@ describe("gsEditor", () => {
   });
 
   test("a slot the theme leaves alone takes the project's module as it is", () => {
-    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile", "typeOverview"]);
+    expect(GS_UNTHEMED_SLOTS).toEqual(["mediaSources", "mediaFile"]);
     expect(gsEditor({ slots: { mediaSources: "/project/src/admin/media-sources.ts" } }).slots.mediaSources).toBe("/project/src/admin/media-sources.ts");
     expect(gsEditor({ slots: { mediaSources: false } }).slots.mediaSources).toBeUndefined();
   });
