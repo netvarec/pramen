@@ -20,7 +20,9 @@ import { copy } from "./copy";
 
 /** The new-entry tile's label: the type's declared `labels.newItem`, else the editor's words. */
 export function newEntryLabel(contentType: ContentType, t: (key: "createMenu.pageOf", vars: { lower: string }) => string): string {
-  const declared = contentType.labels?.newItem?.trim();
+  // Checked like the editor's own `newItem()`: labels come from the server as JSON.
+  const raw: unknown = contentType.labels?.newItem;
+  const declared = typeof raw === "string" ? raw.trim() : "";
   return declared ? declared : t("createMenu.pageOf", { lower: contentType.name.toLowerCase() });
 }
 
@@ -45,7 +47,7 @@ export function TypeOverview({ contentType, statuses, onStatus, href }: TypeOver
           title={<span className="block w-3/4 pt-4">{copy.t("typeOverview.allTitle")}</span>}
           footer={copy.t("typeOverview.openList")}
           onPress={() => onStatus(null)}
-          pressLabel={`${contentType.name}: ${copy.t("typeOverview.openList")}`}
+          aria-label={`${contentType.name}: ${copy.t("typeOverview.openList")}`}
         />
       </DashboardTile>
       <DashboardTile span={6} className={WIDE}>
@@ -65,7 +67,6 @@ export function TypeOverview({ contentType, statuses, onStatus, href }: TypeOver
             title={<span className="text-fg-muted">{copy.t(STATUS_HINT[status])}</span>}
             footer={copy.t("typeOverview.open")}
             onPress={() => onStatus(status)}
-            pressLabel={t(`pages.tab.${status}`)}
           />
         </DashboardTile>
       ))}

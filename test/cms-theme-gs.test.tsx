@@ -473,6 +473,9 @@ describe("TypeOverview", () => {
     const t = (_key: "createMenu.pageOf", vars: { lower: string }) => `Nový obsah: ${vars.lower}`;
     expect(newEntryLabel({ ...type, labels: { newItem: "Nový článek" } }, t)).toBe("Nový článek");
     expect(newEntryLabel(type, t)).toBe("Nový obsah: články");
+    // Labels arrive as JSON: anything but a non-empty string falls back.
+    expect(newEntryLabel({ ...type, labels: { newItem: 5 as unknown as string } }, t)).toBe("Nový obsah: články");
+    expect(newEntryLabel({ ...type, labels: { newItem: "  " } }, t)).toBe("Nový obsah: články");
   });
 });
 
