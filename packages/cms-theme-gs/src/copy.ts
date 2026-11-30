@@ -134,6 +134,16 @@ export const en = {
   "overview.loading": "Loading…",
   "overview.failed": "The files could not be loaded.",
   "overview.retry": "Try again",
+
+  // --- a content type's overview tab
+  "typeOverview.allTitle": "Everything in this section, in one list.",
+  "typeOverview.openList": "Open the list",
+  "typeOverview.newTitle": "Start a new one from a blank form.",
+  "typeOverview.create": "Create",
+  "typeOverview.published": "What visitors see on the site now.",
+  "typeOverview.drafts": "Work in progress, and what waits for review.",
+  "typeOverview.archived": "Taken off the site, kept for later.",
+  "typeOverview.open": "Open",
 };
 
 export const cs: Translation<typeof en> = {
@@ -249,6 +259,15 @@ export const cs: Translation<typeof en> = {
   "overview.loading": "Načítám…",
   "overview.failed": "Soubory se nepodařilo načíst.",
   "overview.retry": "Zkusit znovu",
+
+  "typeOverview.allTitle": "Vše z této sekce v jednom seznamu.",
+  "typeOverview.openList": "Otevřít seznam",
+  "typeOverview.newTitle": "Začněte nový z prázdného formuláře.",
+  "typeOverview.create": "Vytvořit",
+  "typeOverview.published": "Co návštěvníci právě vidí na webu.",
+  "typeOverview.drafts": "Rozpracované a to, co čeká na schválení.",
+  "typeOverview.archived": "Staženo z webu, schované na později.",
+  "typeOverview.open": "Otevřít",
 };
 
 export const copy = defineMessages({ en, cs });
