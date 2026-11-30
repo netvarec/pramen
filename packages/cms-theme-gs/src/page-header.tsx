@@ -15,8 +15,15 @@
 // it, the input is what makes it an upload.
 //
 // Not sticky, unlike the editor's own header: GS's header scrolls with the page.
+//
+// The pill is also the create menu's trigger (`slots.createMenu`, see `create-menu.tsx`), as in
+// GS: a long press on it, or Shift+F10 on its action, opens the menu, with a ring that fills
+// while the hold runs. A screen with no action of its own (a reviewer's list) gets the pill with
+// one button that opens the menu, so the menu is never reachable only by a gesture nobody sees.
+// Both only when the editor hands `openCreateMenu`, which it does only when there is a menu and
+// something in it.
 
-import { BrandPageHeader, Button, CtaPill } from "@podoba/react";
+import { BrandPageHeader, Button, CtaPill, type CtaPillProps } from "@podoba/react";
 import { useI18n } from "@pramen/cms-editor/i18n";
 import type { PageHeaderProps } from "@pramen/cms-editor/slots";
 import { Children, cloneElement, createContext, isValidElement, useContext, type ReactElement, type ReactNode } from "react";
@@ -39,6 +46,12 @@ const COLUMN = "gs-page-header mx-auto w-full max-w-[var(--pramen-content-max)] 
  * The dashboard turns docking off for the list it hosts; everywhere else it stays on.
  */
 export const PageHeaderDock = createContext(true);
+
+/** The `CtaPill` props that make it open the create menu on a long press or Shift+F10, or none
+ * when there is no menu. Shared with the dashboard's pill. */
+export function createMenuPill(openCreateMenu: (() => void) | undefined): Pick<CtaPillProps, "onOpenMenu" | "menuHint" | "holdFeedback"> {
+  return openCreateMenu ? { onOpenMenu: openCreateMenu, menuHint: copy.t("createMenu.pillHint"), holdFeedback: true } : {};
+}
 
 function isFileInput(node: ReactNode): boolean {
   return isValidElement<{ type?: string }>(node) && node.type === "input" && node.props.type === "file";
@@ -64,11 +77,12 @@ function Greeting({ lead, em }: { lead: string; em: string }) {
   );
 }
 
-export function PageHeader({ lead, em, children }: PageHeaderProps) {
+export function PageHeader({ lead, em, children, openCreateMenu }: PageHeaderProps) {
   const { t } = useI18n();
   const docked = useContext(PageHeaderDock);
   const items = Children.toArray(children);
   const inputs = items.filter(isFileInput);
+  const menu = createMenuPill(openCreateMenu);
 
   if (inputs.length > 0) {
     const actions = asPillActions(items.filter((child) => !isFileInput(child)));
@@ -84,7 +98,7 @@ export function PageHeader({ lead, em, children }: PageHeaderProps) {
           ctaLabel={copy.t("media.hubOpen")}
           closeLabel={copy.t("media.hubClose")}
           cta={({ expanded, controls, toggle }) => (
-            <CtaPill lead={copy.t("cta.media.lead")} emphasis={copy.t("cta.media.emphasis")} tail={copy.t("cta.media.tail")}>
+            <CtaPill lead={copy.t("cta.media.lead")} emphasis={copy.t("cta.media.emphasis")} tail={copy.t("cta.media.tail")} {...menu}>
               <Button className={HERO_ACTION} onPress={toggle} aria-expanded={expanded} aria-controls={controls}>
                 {copy.t("media.hubOpen")}
               </Button>
@@ -117,8 +131,14 @@ export function PageHeader({ lead, em, children }: PageHeaderProps) {
         greeting={<Greeting lead={lead} em={em} />}
         cta={
           items.length > 0 ? (
-            <CtaPill {...pill}>
+            <CtaPill {...pill} {...menu}>
               {asPillActions(children)}
+            </CtaPill>
+          ) : openCreateMenu ? (
+            <CtaPill {...pill}>
+              <Button className={HERO_ACTION} onPress={openCreateMenu} aria-haspopup="dialog">
+                {copy.t("createMenu.open")}
+              </Button>
             </CtaPill>
           ) : undefined
         }
