@@ -86,6 +86,9 @@ there are no backward-compatibility guarantees yet.
 
 ### Fixed
 
+- **A media overview follows uploads and the server's counts (`@pramen/cms-editor`).** Closing
+  the `mediaUpload` slot now bumps `revision` (it only reloaded the grid), and the overview is
+  remounted when `count` arrives with the capabilities, so a direct load of Media shows numbers.
 - **One media row per stored file is now a database guarantee (`@pramen/cms`).** `cms_media`
   gains `fileKey`, the storage key projected out of `file`, under a unique index. `createMedia`
   checked for a duplicate and then inserted; on D1 those are two statements, so two

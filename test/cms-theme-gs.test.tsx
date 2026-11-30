@@ -540,6 +540,8 @@ describe("the upload dialog", () => {
     expect(formatSize(2.5 * 1024 * 1024)).toBe("2,5 MB");
     // Just under a megabyte rounds to 1024 KB, which reads as a megabyte.
     expect(formatSize(1_048_064)).toBe("1 MB");
+  });
+});
 
 describe("the media summary", () => {
   const media = (over: Partial<Media> = {}): Media => ({ id: "m1", file: { key: "main/media/a.png", contentType: "image/png", filename: "a.png" }, ...over });

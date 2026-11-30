@@ -345,7 +345,9 @@ export interface MediaOverviewProps {
   /** Newest files of one kind (`null`: of every kind): a short strip, not a page. */
   recent(kind: MediaKind | null, limit: number): Promise<Media[]>;
   /** How many files of one kind there are, uncapped. ABSENT on a server without counts, so
-   * an overview never shows a number taken from a capped list. */
+   * an overview never shows a number taken from a capped list. It can appear after the first
+   * render (the server's capabilities arrive after a direct load of Media); the editor then
+   * remounts the overview rather than hand it a changed prop. */
   count?(kind: MediaKind | null): Promise<number>;
   /** Where a file's bytes load from, for an `<img>` or a link. */
   url(media: Media): string;
