@@ -12,6 +12,7 @@ editor's public seams only:
   | `detailHeader` | GS's "title to go back": the parent list as a soft link above the record's title. |
   | `mediaDetail` | GS's asset preview modal: the file on a muted stage, facts and actions in a 300px column. |
   | `mediaGrid` | `AssetMasonryGrid` of `AssetLibraryPreview` cards, and `AssetSelectionEmpty` for an empty library. |
+  | `mediaUpload` | GS's upload dialog (podoba's `SettingsDialogSurface`): the chosen files listed with their size and state, uploaded one after another only once confirmed, a failed file kept with the server's message and a "Try again", and the dialog closing itself when every file is in. Opened with no files, it offers a drop zone. |
   | `nav` | Schema editor and account settings out of the bar ("Content structure" goes to the account menu), Users promoted into the first group, empty groups dropped. |
   | `account` | GS's bar avatar: podoba's `Avatar` at its default size, with the picture the provider sent (`me.profile.picture`) and the editor's own menu behind it. |
   | `createMenu` | podoba's `CreateMenuDialog` ("Let's create something new") with a card per destination, site content first, then quick actions. Every CTA pill opens it on a long press or Shift+F10, a shortcut beside the screen's own action that the action's tooltip and description announce; a header with no action of its own gets a visible "Create" button for it. |
@@ -21,8 +22,7 @@ editor's public seams only:
   deployment's own external stores, not a look. Pass yours through `gsEditor({ slots: { mediaSources } })`;
   on Media its actions land in the upload hub next to the upload button. `mediaOverview` is not
   themed yet, so Media opens on the grid until the theme's own overview lands (or you pass yours).
-  Nor are `mediaUpload` (files upload at once, as without a theme) and `typeOverview` (a type's
-  list opens on its pages, as before).
+  Nor is `typeOverview` (a type's list opens on its pages, as before).
 - **A stylesheet** (`@pramen/cms-theme-gs/theme.css`) your own Tailwind entry imports.
 - **A build helper** (`gsEditor()`) that returns the theme's `buildEditor` options, and the
   **recommended shell settings** (`gsAdmin`) for `pramenCms({ admin })`.
