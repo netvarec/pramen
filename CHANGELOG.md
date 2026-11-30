@@ -24,7 +24,9 @@ there are no backward-compatibility guarantees yet.
 - **The GS type overview (`@pramen/cms-theme-gs`).** The theme fills `slots.typeOverview`: a
   content type's first tab shows the dashboard's tiles scoped to that type, the whole list and a
   new entry (a real link with the create intent) side by side, then a tile per status tab the
-  server filters by. In words, since the slot is handed no counts.
+  server filters by. In words, since the slot is handed no counts. `TypeOverviewProps` gains
+  `createHref` (`@pramen/cms-editor`), the list with New page, present only for a caller who may
+  author, so a reviewer-only session is not offered a create it would be refused.
 - **The GS create menu (`@pramen/cms-theme-gs`).** The theme fills `slots.createMenu` with
   podoba's `CreateMenuDialog`: a card per destination, site content first, then quick actions.
   Every CTA pill (list headers, Media, the dashboard) opens it on a long press or Shift+F10, and

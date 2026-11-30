@@ -25,7 +25,7 @@ export default createPage()
   .params({ slug: "string" })
   .route("/types/:slug")
   .render(function ContentTypeRoute({ params }) {
-    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages, adminPagesReady, cms } = useApp();
+    const { contentTypes, contentTypesFailed, refreshContentTypes, api, setError, adminPages, adminPagesReady, cms, cmsReady } = useApp();
     const navigate = useNavigate();
     const router = useRouter();
     const { pathname } = useRoute();
@@ -108,6 +108,9 @@ export default createPage()
               contentType={type}
               statuses={cms.pagesByStatus ? STATUS_FILTERS : []}
               onStatus={(status) => router.navigate(`${listPath}?status=${status ?? "all"}`)}
+              // The list opens New page on `intent=create` only for an author, so only an author
+              // is offered the link (the create menu applies the same rule).
+              {...(cmsReady && cms.canEdit ? { createHref: withIntent(router.buildPagePath("type", { slug: type.slug } as never), "create") } : {})}
               href={(page, params, opts) => (opts?.intent ? withIntent(router.buildPagePath(page as never, params as never), opts.intent) : router.buildPagePath(page as never, params as never))}
               navigate={(page, params) => navigate(page as never, (params ? { params } : undefined) as never)}
             />

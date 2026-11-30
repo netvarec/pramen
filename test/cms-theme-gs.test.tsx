@@ -452,7 +452,14 @@ describe("PageHeader", () => {
 describe("TypeOverview", () => {
   const type: ContentType = { id: "t-article", name: "Články", slug: "article" };
   const href = (page: string, params?: Record<string, string>, opts?: { intent?: string }) => `/cms/${page}/${params?.slug ?? ""}${opts?.intent ? `?intent=${opts.intent}` : ""}`;
-  const props = { contentType: type, onStatus: () => {}, href, navigate: () => {} };
+  const props = { contentType: type, onStatus: () => {}, href, navigate: () => {}, createHref: "/cms/type/article?intent=create" };
+
+  test("a caller who may not author (no `createHref`) gets no new-entry tile", () => {
+    const { createHref: _omit, ...reader } = props;
+    const html = renderToStaticMarkup(<TypeOverview {...reader} statuses={["published"]} />);
+    expect(html).not.toContain("intent=create");
+    expect(html).toContain("Publikované");
+  });
 
   test("the whole list, a new entry by a real link with the create intent, and a tile per status the server filters by", () => {
     const html = renderToStaticMarkup(<TypeOverview {...props} statuses={["published", "drafts", "archived"]} />);

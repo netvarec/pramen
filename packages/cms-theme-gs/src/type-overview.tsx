@@ -9,9 +9,11 @@
 // No numbers, unlike the dashboard: the slot is handed no API and no counts (the contract leaves
 // `count` for a later addition), so each tile says what is behind it in words rather than guess.
 //
-// The new-entry tile is a real link (`href(..., { intent: "create" })`): the list opens New page
-// on arrival, and middle-click or "open in new tab" work. The others call `onStatus`, which is
-// how the editor moves between its own tabs.
+// The new-entry tile is a real link to `createHref`: the list opens New page on arrival, and
+// middle-click or "open in new tab" work. The editor hands `createHref` only to a caller who may
+// author, so a reviewer-only session gets no tile it would be refused at, and the whole-list tile
+// takes the full row. The others call `onStatus`, which is how the editor moves between its own
+// tabs.
 
 import { DashboardGrid, DashboardTile, Tile } from "@podoba/react";
 import { useI18n } from "@pramen/cms-editor/i18n";
@@ -34,11 +36,11 @@ const STATUS_HINT: Record<PageStatusFilter, "typeOverview.published" | "typeOver
 
 const WIDE = "h-[240px] w-full min-w-0 md:h-[320px]";
 
-export function TypeOverview({ contentType, statuses, onStatus, href }: TypeOverviewProps) {
+export function TypeOverview({ contentType, statuses, onStatus, createHref }: TypeOverviewProps) {
   const { t } = useI18n();
   return (
     <DashboardGrid>
-      <DashboardTile span={6} className={WIDE}>
+      <DashboardTile span={createHref ? 6 : 12} className={WIDE}>
         <Tile
           theme="dark"
           eyebrow={contentType.name}
@@ -50,15 +52,17 @@ export function TypeOverview({ contentType, statuses, onStatus, href }: TypeOver
           aria-label={`${contentType.name}: ${copy.t("typeOverview.openList")}`}
         />
       </DashboardTile>
-      <DashboardTile span={6} className={WIDE}>
-        <Tile
-          eyebrow={newEntryLabel(contentType, t)}
-          titleAlign="top"
-          title={<span className="text-fg-muted">{copy.t("typeOverview.newTitle")}</span>}
-          footer={copy.t("typeOverview.create")}
-          link={<a href={href("type", { slug: contentType.slug }, { intent: "create" })} />}
-        />
-      </DashboardTile>
+      {createHref ? (
+        <DashboardTile span={6} className={WIDE}>
+          <Tile
+            eyebrow={newEntryLabel(contentType, t)}
+            titleAlign="top"
+            title={<span className="text-fg-muted">{copy.t("typeOverview.newTitle")}</span>}
+            footer={copy.t("typeOverview.create")}
+            link={<a href={createHref} />}
+          />
+        </DashboardTile>
+      ) : null}
       {statuses.map((status) => (
         <DashboardTile key={status} span={4} className="h-[200px] w-full min-w-0 md:h-[240px]">
           <Tile
