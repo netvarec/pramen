@@ -635,6 +635,27 @@ that, naming the slug, rather than a spinner.
 > the caller, and `PanelApi` is a small surface to write against, but neither is a sandbox.
 > Ship a panel you wrote, from your own origin, and treat its bundle as part of the admin.
 
+### A screen as a section of a content type
+
+A page or panel that belongs to one content type (a navigation editor next to the pages, an
+SEO report next to the articles) can sit UNDER that type's page list, as a tab after the status
+tabs, instead of in the main nav:
+
+```ts
+const navigation = adminPanel("navigation", { label: "Navigation", section: { contentType: "page" } });
+```
+
+- The tab uses the screen's own `label`; several sections are ordered by their `navOrder`.
+- Its address is `/types/page?section=navigation`. `/apps/navigation` redirects there, keeping
+  the rest of the query, so a bookmark, an `extraNav` link and the lit nav entry agree.
+- It leaves the main nav **only while the type's list is rendered**: on a deployment split by
+  content type, without `hidePages`, and while the type exists. Otherwise (pooled pages, a
+  deleted or renamed type) it stays in the nav at `/apps/:slug` as before, so a section is never
+  the only way in.
+- `section` names exactly one parent, checked at boot: the slug must have the shape a content
+  type's slug has (lowercase, digits, single `-` or `_`). A typo would otherwise just leave the
+  screen in the nav with no error.
+
 ### An external data source
 
 The first thing to reach for is **not** a custom page. Mirror the source into a pramen entity

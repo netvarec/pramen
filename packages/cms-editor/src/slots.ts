@@ -496,6 +496,12 @@ export interface NavHooks {
    * of `app:events`, and light `app:events` while `type:events` is the route. An entry left
    * with no sections is fine; an empty section is dropped. If it throws, the editor logs it
    * and renders the nav untransformed rather than taking the admin down.
+   *
+   * A custom screen shown as a SECTION of a content type's list (`section` on `adminPage()` /
+   * `adminPanel()`, docs/decisions/0001, X5) has NO `app:<slug>` entry in `sections` while its
+   * parent list is rendered: it is reached through that list's tabs, and its address lights the
+   * type's entry (`type:<slug>`). A transform or a `requiresNav` naming `app:<slug>` sees it
+   * only when the parent is not rendered.
    */
   transformNav?: (context: NavContext) => NavTransform;
   /** Rows added to the account menu, after the theme toggle and before Settings. Appended to
