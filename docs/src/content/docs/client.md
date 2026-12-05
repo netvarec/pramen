@@ -36,8 +36,11 @@ const pramen = createClient<typeof app.handlers>({
 
 `call()` sends `credentials: "same-origin"` (never `"include"`: the Worker refuses a
 cross-origin cookie anyway), and the live socket's url carries no `?token=`; the browser attaches
-the cookie to both. `onUnauthorized` fires when the cookie is refused (a `401`, or the socket
-closed `4401`); the Worker has already cleared it. Without `cookieSession` a token-less `401` is
+the cookie to both. The client passes `credentials` itself, so a `fetchImpl` wrapper that sets
+`credentials: "include"` is overridden. `onUnauthorized` fires when the cookie is refused (a
+`401`, or the socket closed `4401`); the Worker has already cleared it, on the `401` and on the
+socket's handshake alike. A socket opened from another origin is not refused: the cookie is
+ignored there and the socket is anonymous. Without `cookieSession` a token-less `401` is
 not treated as a refused session, since it is usually a handler's own answer (a wrong password
 on `login`); with it, such a handler `401` fires `onUnauthorized` too, as it does for a client
 holding a token, so sign users in through your own route rather than `call("login")`.

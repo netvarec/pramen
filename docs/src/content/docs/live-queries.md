@@ -39,8 +39,9 @@ see [Clients](/docs/client).
 
 With the opt-in cookie transport (`AUTH_COOKIE`), a same-origin socket needs no token at all:
 the browser sends the session cookie with the upgrade, so nothing sensitive is in the url. The
-upgrade must carry an `Origin` equal to the Worker's; a cookie on a socket from any other
-origin is closed at once with `4401`. See
+upgrade must carry an `Origin` equal to the Worker's; from any other origin the cookie is
+ignored and the socket is anonymous (never closed for it). An expired or revoked cookie closes
+the socket `4401` and the handshake clears it. See
 [Cookie sessions](/docs/auth-and-tenancy#cookie-sessions-on-rpc-and-live-auth_cookie).
 
 ## Token expiry and revocation

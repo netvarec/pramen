@@ -715,15 +715,28 @@ carry it away (it can still act as the user while the page is open).
   GET too, since a GET to `/rpc` reaches a handler and a top-level navigation from another site
   carries a `SameSite=Lax` cookie. A cookie on any other request is refused with `403`
   (`forbidden`) and left in place.
-- **WebSocket upgrades** need an `Origin` equal to the Worker's. A foreign one is accepted and
-  closed at once with `4401`.
+- **WebSocket upgrades** use the cookie only with an `Origin` equal to the Worker's. With any
+  other `Origin` (`null` included) the cookie is **ignored** and the socket continues anonymous:
+  a browser sends the host's cookies on every upgrade, whichever page opened it, so a token-less
+  cross-origin live client, or another `localhost` port sharing the host's cookies, must not be
+  shut out for a cookie it never meant to use. It is not closed `4401` either, because that
+  means "your session is over" and a client redirecting to sign-in on it would loop. Behind a dev
+  proxy that keeps the page's `Origin` (e.g. Vite on `:5173` forwarding `/live` to `:8787`), the
+  socket is therefore anonymous: have the proxy rewrite `Origin` to the Worker's
+  (`changeOrigin`), or serve the page from the Worker's origin.
 - **CORS never allows credentials.** `access-control-allow-credentials` is never sent, under
   `CORS_ORIGINS=*` or an allowlist alike, and a cross-origin request carrying the cookie is
-  refused. A cross-origin client keeps using a bearer token.
+  refused (`Origin: null` and an `http`/`https` or port mismatch count as cross-origin). A
+  cross-origin client keeps using a bearer token.
 - **A bearer token still wins** when both are sent.
 - **An unusable cookie** (expired, forged, revoked) is answered `401` with a `Set-Cookie` that
   clears it, because script cannot delete an `HttpOnly` cookie. Without that, every later call,
-  a sign-in included, would be refused again.
+  a sign-in included, would be refused again. On `/live` the upgrade is accepted and closed
+  `4401`, and the clearing `Set-Cookie` rides the handshake.
+- **The name must start with `__Host-`** on a deployed host, or the Worker refuses to serve
+  (`500`, logged once, like the other deployment checks). Without the prefix a sibling subdomain
+  could set a cookie of the same name for the parent domain: sign the user in as someone else,
+  shadow their session, or overwrite it to sign them out.
 
 The Worker never sets the cookie: your sign-in flow does, with `sessionCookie` from an app route
 (see the recipe above), and signs out with `clearSessionCookie`. On plain-http localhost the

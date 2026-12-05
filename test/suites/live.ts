@@ -59,8 +59,17 @@ export async function runLive(base: string, wsUrl: string): Promise<void> {
   assert(cookieList.result.some((n: any) => n.title === "via-ws"), "cookie socket: authenticated by the cookie (admin sees the notes)");
   viaCookie.close();
 
-  const foreign = wsClient(cookieWs, { cookie: `pramen=${auth}`, origin: "https://evil.example" });
-  assert((await foreign.closed()) === 4401, "cookie socket: a foreign Origin is closed 4401");
+  // A foreign Origin: the cookie is ignored and the socket stays open, anonymous (not closed 4401,
+  // which would read as "session over").
+  // (On `main`: an anonymous caller may not address another tenant, so that would be a 403.)
+  const foreign = wsClient(wsUrl, { cookie: `pramen=${auth}`, origin: "https://evil.example" });
+  await Promise.race([foreign.ready, sleep(5000).then(() => assert(false, "cookie socket: a foreign Origin still opens"))]);
+  assert((await foreign.closed(800)) === null, "cookie socket: a foreign Origin is not closed (cookie ignored, anonymous)");
+  foreign.close();
+
+  // An unusable cookie on a same-origin upgrade: accepted, closed 4401.
+  const deadCookie = wsClient(cookieWs, { cookie: "pramen=not.a.jwt", origin: base });
+  assert((await deadCookie.closed()) === 4401, "cookie socket: an invalid cookie is closed 4401");
 
   const crossSite = await fetch(`${base}/rpc/listNotes`, {
     method: "POST",

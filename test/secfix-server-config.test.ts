@@ -502,7 +502,7 @@ describe("cookie transport (AUTH_COOKIE)", () => {
   let closed: [number | undefined, string | undefined][] = [];
   class UpgradeResponse extends RealResponse {
     constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
-      super(body, init?.status === 101 ? { ...init, status: 200, headers: { "x-upgraded": "1" } } : init);
+      super(body, init?.status === 101 ? { ...init, status: 200, headers: { ...Object.fromEntries(new Headers(init.headers)), "x-upgraded": "1" } } : init);
     }
   }
   const fakeSocket = () => ({ accept() {}, close: (c?: number, r?: string) => void closed.push([c, r]) });
@@ -601,16 +601,53 @@ describe("cookie transport (AUTH_COOKIE)", () => {
     expect(same.res.headers.get("access-control-allow-credentials")).toBeNull();
   });
 
-  test("a /live upgrade with the cookie needs a same-origin Origin; a foreign one is closed 4401", async () => {
-    const ws = (headers: Record<string, string>) => ({ method: "GET", headers: { upgrade: "websocket", ...headers } });
-    const foreign = await send("/live", ws(await withCookie({ origin: "https://evil.example" })));
-    expect(foreign.reached).toBe(false);
-    expect(closed).toEqual([[4401, "invalid or expired token"]]);
-    const noOrigin = await send("/live", ws(await withCookie({ "sec-fetch-site": "same-origin" })));
-    expect(noOrigin.reached).toBe(false);
-    expect(closed[0]?.[0]).toBe(4401);
+  const ws = (headers: Record<string, string>) => ({ method: "GET", headers: { upgrade: "websocket", ...headers } });
+
+  test("a /live upgrade uses the cookie only with a same-origin Origin; otherwise it is ignored (anonymous), not closed", async () => {
     const same = await send("/live", ws(await withCookie({ origin: ORIGIN })));
     expect(same.reached).toBe(true);
     expect(same.identity).toMatchObject({ userId: "ada" });
+    for (const headers of [{ origin: "https://evil.example" }, { "sec-fetch-site": "same-origin" }, { origin: "null" }, { origin: "http://app.example.com" }]) {
+      const r = await send("/live", ws(await withCookie(headers)));
+      expect(r.reached).toBe(true);
+      expect(r.identity).toBeNull(); // anonymous: the cookie was not used
+      expect(closed).toEqual([]);
+      expect(r.res.headers.get("set-cookie")).toBeNull(); // and not cleared
+    }
+  });
+
+  test("an invalid or revoked cookie on /live is closed 4401 and cleared on the handshake", async () => {
+    const expired = await token({ exp: Math.floor(Date.now() / 1000) - 5 });
+    const bad = await send("/live", ws(await withCookie({ origin: ORIGIN }, expired)));
+    expect(bad.reached).toBe(false);
+    expect(closed).toEqual([[4401, "invalid or expired token"]]);
+    expect(bad.res.headers.get("set-cookie")).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+    const kv = makeKv();
+    await denySession(new Kv(kv as never), "bob", 3600);
+    const revoked = await send("/live", ws(await withCookie({ origin: ORIGIN }, await token({ sub: "bob" }))), { KV: kv });
+    expect(revoked.reached).toBe(false);
+    expect(closed).toEqual([[4401, "session revoked"]]);
+    expect(revoked.res.headers.get("set-cookie")).toContain("Max-Age=0");
+    // A revoked BEARER upgrade is unchanged (JSON 401), with nothing to clear.
+    const bearer = await send("/live", ws({ authorization: `Bearer ${await token({ sub: "bob" })}` }), { KV: kv });
+    expect(bearer.res.status).toBe(401);
+    expect(bearer.res.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("Origin: null and an http/https mismatch are cross-origin on HTTP", async () => {
+    for (const origin of ["null", "http://app.example.com", "https://app.example.com:8443"]) {
+      const r = await send("/rpc/x", { headers: await withCookie({ origin }) });
+      expect(r.res.status).toBe(403);
+      expect(r.reached).toBe(false);
+    }
+  });
+
+  test("AUTH_COOKIE must be a __Host- name on a deployed host (no sibling-subdomain cookie tossing)", async () => {
+    for (const name of ["pramen", "__Secure-pramen", "__host-pramen", "__Host-a;b"]) {
+      expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: name } as Env, "app.example.com")).toContain("AUTH_COOKIE");
+      expect((await send("/rpc/x", { headers: { origin: ORIGIN } }, { AUTH_COOKIE: name })).res.status).toBe(500);
+    }
+    expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: "__Host-pramen" } as Env, "app.example.com")).toBeNull();
+    expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: "pramen" } as Env, "localhost")).toBeNull(); // local dev
   });
 });

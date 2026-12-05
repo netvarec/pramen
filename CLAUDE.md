@@ -478,9 +478,13 @@ log) for independent single-writer serialization and storage.
   the incoming request's origin (docs: auth-and-tenancy).
   **`AUTH_COOKIE=<name>`** (opt-in) makes /rpc and /live accept that cookie too, through the same
   call with `sameOriginOnly: true` (EVERY method: a GET reaches a handler, and a cross-site
-  navigation carries a Lax cookie). A cross-origin cookie → 403 `forbidden` (a WS upgrade: close
-  4401), cookie kept; an unusable/revoked cookie → 401 plus a clearing `Set-Cookie` (script cannot
-  drop an HttpOnly cookie, so without it even `login` would 401 forever). `corsHeaders` NEVER sends
+  navigation carries a Lax cookie). A cross-origin cookie on HTTP → 403 `forbidden`, cookie kept;
+  on a WS upgrade (foreign/`null` Origin) the cookie is IGNORED and the socket is anonymous (not
+  4401: that means "session over" and a sign-in redirect would loop; not refused: a browser sends
+  host cookies on every upgrade). An unusable/revoked cookie → 401 (WS: accept + close 4401; a revoked
+  BEARER upgrade still gets the JSON 401) plus a clearing `Set-Cookie`, on the 101 handshake too (script cannot drop
+  an HttpOnly cookie, so without it even `login` would 401 forever). `misconfiguration` refuses a
+  non-`__Host-` `AUTH_COOKIE` on a non-local host (sibling-subdomain cookie tossing). `corsHeaders` NEVER sends
   `access-control-allow-credentials`; keep it that way. The Worker never SETS the cookie (the app's
   sign-in route does, with `sessionCookie`). `@pramen/client` pins `credentials: "same-origin"`; with
   `cookieSession: true` (opt-in: a token-less 401 is otherwise a handler's own, e.g. a wrong

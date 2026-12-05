@@ -209,8 +209,9 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       is opt-in, CSRF-checked (same-origin on unsafe methods and WS upgrades) and set/cleared by
       `sessionCookie`/`clearSessionCookie` (`__Host-`, HttpOnly, Secure, SameSite=Lax).
 - [x] Cookie transport for /rpc and /live (opt-in `AUTH_COOKIE`): the session in an HttpOnly cookie
-      instead of script and `?token=`. Same-origin only on every method (WS: matching `Origin`),
-      CORS never allows credentials, a bearer wins, an unusable cookie is cleared on the 401.
+      instead of script and `?token=`. Same-origin only on every method (WS: matching `Origin`, else
+      the cookie is ignored and the socket is anonymous), CORS never allows credentials, a bearer
+      wins, an unusable cookie is cleared on the 401 / 4401 handshake, `__Host-` required when deployed.
 - [x] Reactivity: live queries over Hibernatable WebSockets on the DO. Subscriptions
       declare a table-level read-set (tracked in `runtime/db.ts`); a committed
       mutation re-runs only the subscriptions whose read-set intersects its writes.
