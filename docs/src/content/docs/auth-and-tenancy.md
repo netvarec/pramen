@@ -592,10 +592,12 @@ await pramen.call("signOut"); // → { revoked: true }
 pramen.setToken(undefined);   // the client drops it either way
 ```
 
-The handler writes one KV entry for that `jti`, self-expiring at the token's own `exp`, so
-the list only ever holds tokens that could still verify. The Worker refuses the token from
-the next request (`401` "session revoked"), on HTTP, the WebSocket upgrade and both stores,
-and an open socket that carries it is closed **4401** on its next frame or push. It is the
+The handler writes one KV entry for that user's `jti` (keyed by a hash of both, so two users'
+tokens never collide even if an issuer reuses ids), self-expiring at the token's own `exp`,
+so the list only ever holds tokens that could still verify. Once the entry is visible (see
+the KV note below: up to ~60 s), the Worker refuses the token (`401` "session revoked") on
+HTTP, the WebSocket upgrade and both stores, and an open socket that carries it is closed
+**4401** on its next frame or push. It is the
 same check as the denylist (`isIdentityRevoked`), so every path that honours one honours the
 other. The helpers are exported for an app's own flows (an admin "end this session" button,
 a fraud signal):
@@ -603,7 +605,8 @@ a fraud signal):
 ```ts
 import { revokeSessionToken, isTokenRevoked } from "@pramen/server";
 
-await revokeSessionToken(ctx.kv, identity.jti, identity.exp); // until the token's exp
+// Returns false (writes nothing) for a token without a jti; exp undefined = permanent.
+const revoked = await revokeSessionToken(ctx.kv, ctx.identity?.userId, ctx.identity?.jti, ctx.identity?.exp);
 ```
 
 What it does **not** do:
@@ -617,12 +620,14 @@ What it does **not** do:
   socket on each refresh. So `signOut` ends exactly the token it is called with, not
   earlier, unexpired tokens of the same login. A session that was stolen **and** refreshed
   from needs the not-before cut (sign out everywhere) instead.
-- **A token with a `jti` but no `exp`** (only an external issuer mints one) is revoked for
-  the longest session TTL (`maxSessionTtlOf`) and works again after that.
+- **A token with a `jti` but no `exp`** (only an external issuer mints one) is revoked
+  **permanently**: it would never expire, so neither does its entry.
 - **CMS preview links** carry the minter's user and `iat`, not the `jti`, so signing out does
   not void a preview link already handed out (the denylist and not-before still do).
-- KV is eventually consistent: like the denylist, the entry can take up to ~60 s to reach
-  every region, and its TTL is clamped to KV's 60 s minimum.
+- KV is eventually consistent: like the denylist, a signed-out token can keep working for up
+  to ~60 s, in every region **including the one that served `signOut`** (an edge may have
+  cached a "not revoked" read). The client should drop the token itself; the entry is the
+  backstop for copies it does not control. The TTL is clamped to KV's 60 s minimum.
 
 Each authenticated request (and each socket frame) makes one more KV read for this, in
 parallel with the denylist and not-before reads, so it adds no latency in series.

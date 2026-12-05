@@ -363,15 +363,17 @@ log) for independent single-writer serialization and storage.
 
   **Per-session revocation** (one token, the user's other sessions untouched): `signToken`
   stamps every token with a random `jti` (128 bits, base64url; `claims` may override it), and
-  `toIdentity` carries it on `Identity` like `iat`. `revokeSessionToken(kv, jti, untilExp)`
-  writes `authRevokedJti:<jti>`, TTL = the token's remaining lifetime (clamped to KV's 60 s; an
-  already-expired token writes nothing; an empty or >128-char jti throws), and
-  `isTokenRevoked(kv, jti)` reads it (no string jti: false, so legacy and external tokens stay
-  valid). It is folded INTO `isIdentityRevoked` as a third parallel read, so the Worker, the WS
+  `toIdentity` carries it on `Identity` like `iat`. `revokeSessionToken(kv, sub, jti, untilExp?)`
+  writes `authRevokedJti:<hex sha256(sub + "\0" + jti)>` (per user, so an issuer-local or
+  predictable jti cannot collide across users; fixed length, so any jti fits a KV key), TTL =
+  the token's remaining lifetime (clamped to KV's 60 s; an already-expired token writes nothing;
+  `untilExp` undefined = permanent, for exp-less tokens), returning false when sub or jti is
+  missing; `isTokenRevoked(kv, sub, jti)` reads it (no string jti: false, so legacy and external
+  tokens stay valid). It is folded INTO `isIdentityRevoked` as a third parallel read, so the Worker, the WS
   upgrade, the DO per frame and per push, and anything else that calls it get it with no code
   of their own. **`signOut`** (authenticated, in `authHandlers` + `createMagicLinkAuth`, the same
   table-independent builder in both) revokes the caller's own `jti` until its `exp` (no `exp`:
-  `maxSessionTtlOf`), `{ revoked: false }` for a jti-less token. `refreshSession` mints a new
+  permanently), `{ revoked: false }` for a jti-less token. `refreshSession` mints a new
   `jti` and deliberately does NOT revoke the old one (tabs sharing a token, a lost refresh
   response, and open sockets pinned to the old identity would all break; KV write per refresh).
   CMS preview links carry the minter's `u`/`ia`, not the `jti`, so signing out does not void a

@@ -338,6 +338,7 @@ describe("hard revocation reaches an open /live socket", () => {
         { auth: "authenticated" },
       ),
       countItems: query(async (ctx) => ctx.db.count({ from: "items" }), { auth: "authenticated" }),
+      signOut: authHandlers.signOut,
     },
   } as never;
 
@@ -389,7 +390,7 @@ describe("hard revocation reaches an open /live socket", () => {
     const laptop = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "laptop" }));
     await frame(h, phone, { type: "subscribe", id: "s1", name: "countItems", input: null });
     await frame(h, laptop, { type: "subscribe", id: "s1", name: "countItems", input: null });
-    await revokeSessionToken(h.kv, "phone", exp);
+    await revokeSessionToken(h.kv, "bob", "phone", exp);
 
     // Broadcast: the push lookup is keyed per (user, iat, jti), so the two do not share a verdict.
     const dave = await hs256({ sub: "dave", roles: ["user"], iat, exp });
@@ -406,10 +407,30 @@ describe("hard revocation reaches an open /live socket", () => {
     await frame(h, laptop, { type: "call", id: "c1", name: "addItem", input: {} });
     expect(laptop.closed).toBeNull();
     const tablet = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "tablet" }));
-    await revokeSessionToken(h.kv, "tablet", exp);
+    await revokeSessionToken(h.kv, "bob", "tablet", exp);
     await frame(h, tablet, { type: "call", id: "c2", name: "addItem", input: {} });
     expect(tablet.closed).toEqual([4401, "session revoked"]);
     expect(rows(h)).toEqual([{ by: "dave" }, { by: "bob" }]);
+  });
+
+  test("signOut called over the socket (DO path) revokes that socket's token: its next frame is 4401", async () => {
+    const h = setup(app);
+    const iat = nowS();
+    const exp = iat + 3600;
+    const phoneToken = await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "phone" });
+    const phone = await open(h, phoneToken);
+    const laptop = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "laptop" }));
+    await frame(h, phone, { type: "call", id: "out", name: "signOut", input: {} });
+    expect(JSON.parse(phone.sent.at(-1)!)).toMatchObject({ type: "result", id: "out", result: { revoked: true } });
+    await frame(h, phone, { type: "call", id: "c1", name: "addItem", input: {} });
+    expect(JSON.parse(phone.sent.at(-1)!)).toMatchObject({ type: "error", id: "c1", code: "unauthorized", error: "session revoked" });
+    expect(phone.closed).toEqual([4401, "session revoked"]);
+    // The same token over HTTP and a fresh upgrade are refused too; the other session is not.
+    expect((await h.call("/rpc/addItem", {}, { authorization: `Bearer ${phoneToken}` })).status).toBe(401);
+    expect((await h.upgrade(phoneToken)).status).toBe(401);
+    await frame(h, laptop, { type: "call", id: "c2", name: "addItem", input: {} });
+    expect(laptop.closed).toBeNull();
+    expect(rows(h)).toEqual([{ by: "bob" }]);
   });
 
   test("an unrevoked socket keeps working alongside", async () => {

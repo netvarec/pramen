@@ -126,34 +126,50 @@ export async function isIssuedBeforeNotBefore(kv: Kv, username: string, iat: unk
 // sessions untouched. Every token `@pramen/auth` mints carries a random `jti`; revoking it
 // writes one key per token, self-expiring when the token itself does (`untilExp` is the
 // token's `exp`), so the list only ever holds tokens that could still verify.
+//
+// The key is a SHA-256 of (sub, jti), not the bare jti: a `jti` is only unique per issuer
+// (an external IdP may mint short or predictable ones), so revoking one user's token must
+// never revoke another user's that happens to share it. The hash also gives a fixed-length
+// key, whatever the `jti` length, so every `jti` fits KV's 512-byte key limit.
 
-const revokedJtiKey = (jti: string): string => `authRevokedJti:${jti}`;
+const hexOf = (buf: ArrayBuffer): string => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-/** A Workers KV key is at most 512 bytes; 128 UTF-16 units encode to at most 384, leaving
- * room for the prefixes. A `jti` longer than this (only a trusted issuer
- * could sign one) is not individually revocable: `revokeSessionToken` refuses it and
- * `isTokenRevoked` never looks it up, rather than throwing on every request it rides. */
-export const MAX_JTI_LENGTH = 128;
-
-const revocableJti = (jti: unknown): jti is string => typeof jti === "string" && jti.length > 0 && jti.length <= MAX_JTI_LENGTH;
-
-/** Revoke the ONE token whose `jti` this is, until `untilExp` (epoch seconds, the token's
- * `exp`), when it would have stopped verifying on its own. A token already past `untilExp`
- * needs no entry, so nothing is written. The TTL is clamped to KV's 60s minimum. Throws for
- * an empty or over-long `jti` (see {@link MAX_JTI_LENGTH}). */
-export async function revokeSessionToken(kv: Kv, jti: string, untilExp: number): Promise<void> {
-  if (!revocableJti(jti)) throw new Error(`pramen: cannot revoke a token by jti ${JSON.stringify(String(jti).slice(0, 32))}: empty or over ${MAX_JTI_LENGTH} chars`);
-  const remaining = Math.ceil(untilExp - Date.now() / 1000);
-  if (!Number.isFinite(remaining) || remaining <= 0) return;
-  await kv.put(revokedJtiKey(jti), "1", { expirationTtl: Math.max(MIN_KV_TTL_SECONDS, remaining) });
+async function revokedJtiKey(sub: string, jti: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${sub}\0${jti}`));
+  return `authRevokedJti:${hexOf(digest)}`;
 }
 
-/** Has the token with this `jti` been revoked by {@link revokeSessionToken}? A token with
- * no (string) `jti` has nothing to look up and is never revoked here: tokens minted before
- * pramen added the claim, and an external IdP's tokens without one, stay valid. */
-export async function isTokenRevoked(kv: Kv, jti: unknown): Promise<boolean> {
-  if (!revocableJti(jti)) return false;
-  return (await kv.get(revokedJtiKey(jti))) != null;
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/** Revoke the ONE token of user `sub` whose `jti` this is, until `untilExp` (epoch seconds,
+ * the token's `exp`), when it would have stopped verifying on its own. The TTL is clamped to
+ * KV's 60s minimum; a token already past `untilExp` needs no entry, so nothing is written.
+ * `untilExp` undefined (an exp-less token, only an external issuer mints one) writes a
+ * PERMANENT entry: such a token never expires, so neither may its revocation.
+ *
+ * Returns false, writing nothing, when there is nothing to revoke by: no `sub` or no `jti`
+ * (anything but a non-empty string: a token minted before pramen added the claim, or an
+ * external token without one). So a
+ * caller can pass `identity.userId` / `identity.jti` straight through. */
+export async function revokeSessionToken(kv: Kv, sub: unknown, jti: unknown, untilExp?: number): Promise<boolean> {
+  if (!nonEmpty(sub) || !nonEmpty(jti)) return false;
+  const key = await revokedJtiKey(sub, jti);
+  if (untilExp === undefined) {
+    await kv.put(key, "1");
+    return true;
+  }
+  const remaining = Math.ceil(untilExp - Date.now() / 1000);
+  if (!Number.isFinite(remaining) || remaining <= 0) return true; // already dead on its own
+  await kv.put(key, "1", { expirationTtl: Math.max(MIN_KV_TTL_SECONDS, remaining) });
+  return true;
+}
+
+/** Has user `sub`'s token with this `jti` been revoked by {@link revokeSessionToken}? A token
+ * with no (string) `jti` has nothing to look up and is never revoked here: tokens minted
+ * before pramen added the claim, and an external IdP's tokens without one, stay valid. */
+export async function isTokenRevoked(kv: Kv, sub: unknown, jti: unknown): Promise<boolean> {
+  if (!nonEmpty(sub) || !nonEmpty(jti)) return false;
+  return (await kv.get(await revokedJtiKey(sub, jti))) != null;
 }
 
 /** Is this verified identity revoked, by the denylist, by a not-before instant newer than
@@ -168,7 +184,7 @@ export async function isIdentityRevoked(kv: Kv, identity: { userId?: unknown; ia
   const [denied, stale, revoked] = await Promise.all([
     isSessionDenied(kv, sub),
     isIssuedBeforeNotBefore(kv, sub, identity?.iat),
-    isTokenRevoked(kv, identity?.jti),
+    isTokenRevoked(kv, sub, identity?.jti),
   ]);
   return denied || stale || revoked;
 }

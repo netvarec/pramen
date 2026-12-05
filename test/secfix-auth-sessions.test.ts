@@ -29,6 +29,7 @@ import {
   verifyPassword,
 } from "../packages/auth/src/index";
 import { authSchema } from "../packages/auth/src/index";
+import { Kv, isTokenRevoked } from "../packages/server/src/runtime/kv";
 import { Entity, defineSchema } from "../packages/server/src/sdk/schema";
 import { createOidcAuth } from "../packages/auth/src/oidc";
 import { claims, harness, recorder, type Sent } from "./secfix-auth-harness";
@@ -259,24 +260,30 @@ describe("per-session revocation: jti and signOut", () => {
     const exp = nowS() + 1200;
     expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "phone", exp }))).toEqual({ revoked: true });
     expect(h.kvPuts).toHaveLength(1);
-    expect(h.kvPuts[0]!.key).toContain("phone");
-    expect(h.kvPuts[0]!.key).not.toContain("ada"); // per token, not per user
     expect(h.kvPuts[0]!.expirationTtl).toBeGreaterThanOrEqual(1199);
     expect(h.kvPuts[0]!.expirationTtl).toBeLessThanOrEqual(1200);
+    const kv = new Kv(h.kv as never, "");
+    expect(await isTokenRevoked(kv, "ada", "phone")).toBe(true);
+    expect(await isTokenRevoked(kv, "ada", "laptop")).toBe(false); // per token, not per user
+  });
+
+  test("signOut near the token's exp still writes KV's 60s minimum TTL", async () => {
+    const h = await harness();
+    expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "late", exp: nowS() + 3 }))).toEqual({ revoked: true });
+    expect(h.kvPuts.map((p) => p.expirationTtl)).toEqual([60]);
   });
 
   test("a jti-less token cannot be revoked on its own: { revoked: false }, nothing written", async () => {
     const h = await harness();
     expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", exp: nowS() + 600 }))).toEqual({ revoked: false });
-    // Nor one whose jti is too long for a KV key: still an answer, never a 500.
-    expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "x".repeat(129), exp: nowS() + 600 }))).toEqual({ revoked: false });
     expect(h.kvPuts).toEqual([]);
   });
 
-  test("a jti without exp is revoked for the longest session TTL", async () => {
+  test("a jti without exp is revoked permanently (the token would never expire)", async () => {
     const h = await harness();
-    await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "forever" }));
-    expect(h.kvPuts[0]!.expirationTtl).toBeGreaterThanOrEqual(maxSessionTtlOf({ AUTH_SECRET: "x" }) - 1);
+    expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "forever" }))).toEqual({ revoked: true });
+    expect(h.kvPuts).toHaveLength(1);
+    expect(h.kvPuts[0]!.expirationTtl).toBeUndefined();
   });
 
   test("anonymous is refused; the magic-link factory's signOut behaves the same", async () => {
@@ -284,6 +291,6 @@ describe("per-session revocation: jti and signOut", () => {
     await expect(h.run(authHandlers.signOut, h.ctx())).rejects.toThrow("authentication required");
     const magic = createMagicLinkAuth({ sendEmail: () => {} });
     expect(await h.run(magic.handlers.signOut, h.ctx({ userId: "ada@acme.test", jti: "m1", exp: nowS() + 600 }))).toEqual({ revoked: true });
-    expect(h.kvPuts.map((p) => p.key.includes("m1"))).toEqual([true]);
+    expect(await isTokenRevoked(new Kv(h.kv as never, ""), "ada@acme.test", "m1")).toBe(true);
   });
 });

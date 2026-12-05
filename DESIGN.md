@@ -426,7 +426,7 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       carries `exp` (a STANDARD claim, so it needed explicit plumbing past the custom-claim passthrough);
       synthetic `callPrivileged` identities have none and are never expired. **Per-session revocation**:
       every minted token carries a random `jti` (on `Identity` too); `signOut` (authenticated) writes
-      `authRevokedJti:<jti>` via `revokeSessionToken`, self-expiring at the token's `exp`, and
+      `authRevokedJti:<sha256(sub, jti)>` via `revokeSessionToken`, self-expiring at the token's `exp`, and
       `isIdentityRevoked` (the single chokepoint the Worker and the DO share) refuses that token only.
       `refreshSession` mints a new `jti` without revoking the old one.
 - [x] Relation-aware `where` (query + ACL): a `where` key naming a relation takes a nested clause over

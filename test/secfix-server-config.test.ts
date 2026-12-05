@@ -222,35 +222,48 @@ describe("session not-before", () => {
 describe("per-session revocation (jti)", () => {
   const nowS = () => Math.floor(Date.now() / 1000);
 
-  test("the entry lives exactly as long as the token, clamped to KV's 60s minimum; an expired token writes nothing", async () => {
-    const puts: { key: string; ttl: unknown }[] = [];
-    const kv = new Kv({ ...makeKv(), put: async (key: string, _v: string, o: { expirationTtl?: number }) => void puts.push({ key, ttl: o?.expirationTtl }) } as never);
-    await revokeSessionToken(kv, "j-long", nowS() + 1800);
-    await revokeSessionToken(kv, "j-short", nowS() + 5);
-    await revokeSessionToken(kv, "j-dead", nowS() - 1);
-    expect(puts.map((p) => p.key)).toEqual(["app:authRevokedJti:j-long", "app:authRevokedJti:j-short"]);
-    expect(puts[0]!.ttl as number).toBeGreaterThanOrEqual(1799);
-    expect(puts[0]!.ttl as number).toBeLessThanOrEqual(1800);
-    expect(puts[1]!.ttl).toBe(60);
+  test("the entry lives exactly as long as the token, clamped to KV's 60s minimum; expired writes nothing; no exp is permanent", async () => {
+    const puts: { key: string; opts: unknown }[] = [];
+    const kv = new Kv({ ...makeKv(), put: async (key: string, _v: string, o?: unknown) => void puts.push({ key, opts: o }) } as never);
+    expect(await revokeSessionToken(kv, "ada", "j-long", nowS() + 1800)).toBe(true);
+    expect(await revokeSessionToken(kv, "ada", "j-short", nowS() + 5)).toBe(true);
+    expect(await revokeSessionToken(kv, "ada", "j-dead", nowS() - 1)).toBe(true); // already dead: nothing to write
+    expect(await revokeSessionToken(kv, "ada", "j-forever")).toBe(true);
+    expect(puts).toHaveLength(3);
+    const ttl0 = (puts[0]!.opts as { expirationTtl: number }).expirationTtl;
+    expect(ttl0).toBeGreaterThanOrEqual(1799);
+    expect(ttl0).toBeLessThanOrEqual(1800);
+    expect(puts[1]!.opts).toEqual({ expirationTtl: 60 });
+    expect(puts[2]!.opts).toBeUndefined(); // exp-less token: permanent entry
+    // Fixed-length key: a hash of (sub, jti), never the raw jti.
+    for (const p of puts) expect(p.key).toMatch(/^app:authRevokedJti:[0-9a-f]{64}$/);
   });
 
-  test("isTokenRevoked: only the revoked jti; a missing, empty or over-long jti is never looked up", async () => {
+  test("isTokenRevoked: only that user's revoked jti; nothing to look up without a sub or jti; any jti length", async () => {
     const kv = new Kv(makeKv() as never);
-    await revokeSessionToken(kv, "j1", nowS() + 3600);
-    expect(await isTokenRevoked(kv, "j1")).toBe(true);
-    expect(await isTokenRevoked(kv, "j2")).toBe(false);
-    expect(await isTokenRevoked(kv, undefined)).toBe(false);
-    expect(await isTokenRevoked(kv, "")).toBe(false);
-    expect(await isTokenRevoked(kv, 42)).toBe(false);
-    const huge = "x".repeat(129);
-    expect(await isTokenRevoked(kv, huge)).toBe(false);
-    await expect(revokeSessionToken(kv, huge, nowS() + 3600)).rejects.toThrow("cannot revoke");
-    await expect(revokeSessionToken(kv, "", nowS() + 3600)).rejects.toThrow("cannot revoke");
+    await revokeSessionToken(kv, "ada", "j1", nowS() + 3600);
+    expect(await isTokenRevoked(kv, "ada", "j1")).toBe(true);
+    expect(await isTokenRevoked(kv, "ada", "j2")).toBe(false);
+    // The same jti from another user (an issuer with short or predictable ids) is not revoked.
+    expect(await isTokenRevoked(kv, "bob", "j1")).toBe(false);
+    expect(await isTokenRevoked(kv, "ada", undefined)).toBe(false);
+    expect(await isTokenRevoked(kv, "ada", "")).toBe(false);
+    expect(await isTokenRevoked(kv, "ada", 42)).toBe(false);
+    expect(await isTokenRevoked(kv, undefined, "j1")).toBe(false);
+    // No sub or jti: nothing written, a quiet false (so identity fields can be passed straight in).
+    expect(await revokeSessionToken(kv, "ada", undefined, nowS() + 3600)).toBe(false);
+    expect(await revokeSessionToken(kv, undefined, "j9", nowS() + 3600)).toBe(false);
+    expect(await revokeSessionToken(kv, "ada", "", nowS() + 3600)).toBe(false);
+    // A jti far past KV's 512-byte key limit still works: the key is a fixed-length hash.
+    const huge = "x".repeat(4096);
+    await revokeSessionToken(kv, "ada", huge, nowS() + 3600);
+    expect(await isTokenRevoked(kv, "ada", huge)).toBe(true);
   });
 
   test("isIdentityRevoked: the revoked session only, never the same user's other sessions or a jti-less token", async () => {
     const kv = new Kv(makeKv() as never);
-    await revokeSessionToken(kv, "phone", nowS() + 3600);
+    await revokeSessionToken(kv, "ada", "phone", nowS() + 3600);
+    expect(await isIdentityRevoked(kv, { userId: "bob", iat: 1000, jti: "phone" })).toBe(false);
     expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000, jti: "phone" })).toBe(true);
     expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000, jti: "laptop" })).toBe(false);
     expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000 })).toBe(false);
@@ -267,7 +280,7 @@ describe("per-session revocation (jti)", () => {
     const rpc = (t: string) => hit(env, "https://app.example.com/rpc/anything", { method: "POST", body: "{}", headers: { authorization: `Bearer ${t}` } });
 
     expect((await rpc(phone)).status).toBe(200);
-    await revokeSessionToken(new Kv(KV as never), "phone", exp);
+    await revokeSessionToken(new Kv(KV as never), "ada", "phone", exp);
     const revoked = await rpc(phone);
     expect(revoked.status).toBe(401);
     expect(revoked.body).toEqual({ ok: false, error: "session revoked", code: "unauthorized" });

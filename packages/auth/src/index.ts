@@ -16,7 +16,7 @@
 // magicLinkSchema too). It is transport-agnostic: you supply sendEmail; pramen owns
 // the token lifecycle. See createMagicLinkAuth below.
 
-import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore, revokeSessionToken, MAX_JTI_LENGTH } from "@pramen/server";
+import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore, revokeSessionToken } from "@pramen/server";
 import type { AppTaskMap, CellValue, HandlerContext, HandlerMap, JsonObject, JsonValue, Policy, Row, SchemaDef } from "@pramen/server";
 import { adoptableBy, assertUsersTableShape, sessionIsFrom, tableClaim, usersTable, type UsersTable } from "./users-table.js";
 export { assertUsersTableShape, USERS_TABLE_COLUMNS } from "./users-table.js";
@@ -383,30 +383,25 @@ function buildRefreshSession(ttlOf: (ctx: HandlerContext) => number, table: User
 
 /** Build the `signOut` handler: an AUTHENTICATED mutation that revokes the caller's OWN current
  * token (its `jti`) until that token's `exp`, so a stolen copy of it (a cookie, a token in a
- * log) stops working at the next request while the user's other sessions are untouched. The
- * Worker and every open WebSocket check it through `isIdentityRevoked`.
+ * log) stops working while the user's other sessions are untouched. The Worker and every open
+ * WebSocket check it through `isIdentityRevoked`.
  *
  * Returns `{ revoked: true }`, or `{ revoked: false }` for a token with no `jti` (minted before
- * pramen added the claim, or an external IdP's token without one) or one longer than
- * `MAX_JTI_LENGTH` (too long for a KV key; only an external issuer signs one): such a token cannot be
+ * pramen added the claim, or an external IdP's token without one): such a token cannot be
  * revoked on its own and simply lives to its `exp`. Not an error, so a client's sign-out never
  * fails on it; the client discards its token either way. A token with a `jti` but no `exp`
- * (only an external issuer mints one) is revoked for the longest session TTL, and works again
- * after that.
+ * (only an external issuer mints one) is revoked PERMANENTLY, since it would never expire.
  *
  * Touches no users-table row, so it is the same in every factory that exports it, unlike
- * `refreshSession`. KV is eventually consistent: the entry can take up to ~60 s to reach
- * every region. */
+ * `refreshSession`. KV is eventually consistent: the token can keep working for up to ~60 s
+ * (a region, the signing-out one included, may serve a cached "not revoked" read). */
 function buildSignOut() {
   return mutation(
     async (ctx) => {
-      requireUserId(ctx);
-      const jti = ctx.identity?.jti;
-      if (typeof jti !== "string" || jti === "" || jti.length > MAX_JTI_LENGTH) return { revoked: false };
+      const userId = requireUserId(ctx);
       const exp = ctx.identity?.exp;
-      const until = typeof exp === "number" && Number.isFinite(exp) ? exp : Math.floor(Date.now() / 1000) + maxSessionTtlOf(ctx.env);
-      await revokeSessionToken(ctx.kv, jti, until);
-      return { revoked: true };
+      const until = typeof exp === "number" && Number.isFinite(exp) ? exp : undefined; // undefined: permanent
+      return { revoked: await revokeSessionToken(ctx.kv, userId, ctx.identity?.jti, until) };
     },
     { auth: "authenticated" },
   );
@@ -1001,8 +996,8 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
 //    deletion stamp `credentialsChangedAt` and a KV notBefore entry (`setSessionNotBefore`), so
 //    refreshSession and the Worker refuse any token issued earlier while a fresh login works.
 //  - Per-session revocation (one token): every token signToken mints carries a random `jti`;
-//    `signOut` (authHandlers / createMagicLinkAuth) writes `authRevokedJti:<jti>` via
-//    `revokeSessionToken`, self-expiring at the token's `exp`, and the Worker and the DO refuse
+//    `signOut` (authHandlers / createMagicLinkAuth) writes `authRevokedJti:<sha256(sub, jti)>`
+//    via `revokeSessionToken`, self-expiring at the token's `exp`, and the Worker and the DO refuse
 //    that token (and only it) through `isIdentityRevoked`.
 
 /** SQLite has no bool: `active` is stored 0/1 (NULL on a pre-column row = active). */

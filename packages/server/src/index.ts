@@ -83,7 +83,7 @@ export type {
 } from "./sdk/infer";
 
 // --- kv (ctx.kv) + session denylist (hard token revocation) ---
-export { Kv, denySession, allowSession, isSessionDenied, setSessionNotBefore, isIssuedBeforeNotBefore, revokeSessionToken, isTokenRevoked, isIdentityRevoked, MAX_JTI_LENGTH } from "./runtime/kv";
+export { Kv, denySession, allowSession, isSessionDenied, setSessionNotBefore, isIssuedBeforeNotBefore, revokeSessionToken, isTokenRevoked, isIdentityRevoked } from "./runtime/kv";
 
 // --- files ---
 export type { FileRef, Files, SignUploadOpts, SignDownloadOpts, HeadResult } from "./sdk/files";
