@@ -23,6 +23,31 @@ there are no backward-compatibility guarantees yet.
   same `invalid or expired link` 401). Accounts come from `inviteUser`. Default `true`: nothing
   changes. `defaultRoles: []` already denied an unknown address access; this also stops the app
   mailing arbitrary addresses and leaves no empty rows.
+- **Invites are their own kind of magic link (`@pramen/auth`).** `auth_magic_links` gains a
+  nullable `purpose` column (NULL = sign-in, `"invite"`; added by the boot migration). A
+  `requestMagicLink` no longer deletes a pending invite (it replaces only the earlier sign-in
+  link, and a pending invite does not hold it back in the cooldown); redeeming either link
+  retires the other. **`inviteTtlSeconds`** (default `linkTtlSeconds`) sets the invite's own
+  lifetime; before, the send task stamped the 15-minute sign-in TTL on it. **`sendEmail`
+  receives `purpose: "login" | "invite"`** (the type `MagicLinkPurpose`).
+- **`inviteColumns` + `inviteUser({ columns })` (`@pramen/auth`).** Extra users-table columns
+  named in the factory config are written in the same INSERT that creates the invited account,
+  so an app value (the person the account belongs to) is never missing and a NOT NULL extra
+  column can be filled. Listing columns requires `schema`: names are checked at construction
+  (plain identifiers, none of `USERS_TABLE_COLUMNS`, columns the table has, no json/fileRef
+  column), and each value against its column's type (a uuid must parse, a bool is a boolean or
+  0/1, an int an integer), because the INSERT is raw and skips the ORM's checks; an unknown key
+  or a wrong value is a 400 before any write. A `generated()` column is minted by the INSERT. Names are compared case-insensitively (as SQLite
+  does) and `__proto__`/`constructor`/`prototype` are refused. With `schema`, a NOT NULL extra
+  column without a default must be listed, and an invite without its value is a 400. A
+  re-invite with `columns` is a 400 instead of dropping them. `inviteTtlSeconds` and
+  `linkTtlSeconds` must be more than 0 and at most 30 days.
+- **Re-inviting an account that already signed in sends a sign-in link (`@pramen/auth`).** An
+  account with a password or a verified email gets `purpose: "login"` with `linkTtlSeconds`;
+  only an account still to be onboarded gets the (days-long) invite lifetime.
+- **A custom users table must make `username` its primary key or unique (`@pramen/auth`).**
+  `assertUsersTableShape` (the `schema` check) refuses one that doesn't; the invite's
+  `ON CONFLICT (username)` needs the constraint.
 
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
@@ -100,6 +125,21 @@ there are no backward-compatibility guarantees yet.
 
 ### Fixed
 
+- **A sent magic link no longer survives deactivation or deletion (`@pramen/auth`).**
+  `setUserActive(false)` and `deleteUser` delete the user's magic links, and
+  `loginWithMagicLink` refuses a link requested before the account's `credentialsChangedAt`.
+  Before, a link already in the inbox signed in again once the account was reactivated (or a
+  deleted account's tombstone revived), which long-lived invites made a real window.
+- **Two first invites for one address no longer 500 on D1 (`@pramen/auth`).** The loser of the
+  race answers `created: false` and still sends its invite, after the same checks as any
+  existing account, provided the `columns` it supplied match the winning row (else a 400). If
+  the winning row is gone again by the re-read, it answers 409 and sends nothing.
+- **`setUserActive(false)` writes the KV denylist after its DB writes (`@pramen/auth`),** so a
+  failing magic-link DELETE that rolls the deactivation back (DO) no longer leaves an active
+  user locked out. On D1, where the deactivation has already committed, such a failure still
+  writes the denylist before it propagates.
+- **A legacy send task (raw token, no `requestId`) reports the purpose its row records**
+  (`@pramen/auth`), so an invite queued before the upgrade is not worded as a sign-in link.
 - **A media overview follows uploads and the server's counts (`@pramen/cms-editor`).** Closing
   the `mediaUpload` slot now bumps `revision` (it only reloaded the grid), and the overview is
   remounted when `count` arrives with the capabilities, so a direct load of Media shows numbers.

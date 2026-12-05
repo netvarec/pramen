@@ -59,7 +59,7 @@ describe("signup: false", () => {
   });
 
   test("an account deleted outright before the drain: the task drops the pending row and sends nothing", async () => {
-    const { h, sent, magic, links, drain } = await setup(false);
+    const { h, sent, magic, drain } = await setup(false);
     await h.run(magic.handlers.inviteUser, h.ctx(admin), { email: "ada@acme.test" });
     sent.length = 0;
     await h.run(magic.handlers.requestMagicLink, h.ctx(null, { drain: false }), { email: "ada@acme.test" });
@@ -67,7 +67,9 @@ describe("signup: false", () => {
     await h.driver.exec("DELETE FROM auth_users WHERE username = 'ada@acme.test'", []);
     await drain();
     expect(sent).toHaveLength(0);
-    expect(await links("ada@acme.test")).toBe(0);
+    // The request's pending row is gone; the invite's own (already sent) link is a different
+    // purpose, which a sign-in request leaves alone.
+    expect((await h.driver.exec("SELECT * FROM auth_magic_links WHERE email = ? AND purpose IS NULL", ["ada@acme.test"])).length).toBe(0);
   });
 
   test("an account deleted (tombstoned) before the drain: nothing sent", async () => {
