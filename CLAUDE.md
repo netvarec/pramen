@@ -314,7 +314,9 @@ log) for independent single-writer serialization and storage.
   `createMagicLinkAuth({ sendEmail })` (passwordless one-time links; transport is the
   app's: Cloudflare Email Sending via the `send_email`/`EMAIL` binding declared in
   `oblaka.ts`; magic-link users keyed on the immutable `username`, never the mutable
-  `email`); `createUserHandlers({ table })` + `authPolicies({ table, prefix, adminReadFields, … })`
+  `email`; `signup: false` = invite-only: request records/sends nothing without an ACTIVE row,
+  login never creates one; a deactivated row is never sent a link in either mode, and the send
+  task re-checks before minting); `createUserHandlers({ table })` + `authPolicies({ table, prefix, adminReadFields, … })`
   for ACL-gated admin (`listUsers`/`setUserRoles`/`setUserActive`/`deleteUser`) + self
   (`changeEmail`/`changePassword`) management, over `auth_users` or your own
   authSchema-shaped table (`changeEmail` clears `emailVerified` BEFORE writing the address (on

@@ -16,6 +16,14 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **Invite-only magic links: `createMagicLinkAuth({ signup: false })` (`@pramen/auth`).**
+  `requestMagicLink` records and sends nothing unless an active account already exists under
+  the address (still answering `{ ok: true }`), the send task checks again right before it
+  mints, and `loginWithMagicLink` never creates an account (a link whose row is gone gets the
+  same `invalid or expired link` 401). Accounts come from `inviteUser`. Default `true`: nothing
+  changes. `defaultRoles: []` already denied an unknown address access; this also stops the app
+  mailing arbitrary addresses and leaves no empty rows.
+
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**
@@ -107,6 +115,11 @@ there are no backward-compatibility guarantees yet.
   Purging either row of such a leftover pair still deletes the shared file, as before.
 
 ### Changed
+
+- **A deactivated account is sent no magic link (`@pramen/auth`).** `requestMagicLink` records
+  nothing for it, and the send task drops a request whose account was deactivated or deleted
+  after it was made (login refused such a link anyway). `inviteUser` on a deactivated or
+  deleted account is now a 400 instead of `{ ok: true }` for an email that would never go out.
 
 - **The open page lights its content type in the nav (`@pramen/cms-editor`).** On a deployment
   split by content type, `/pages/:id` used to light nothing; it now lights `type:<slug>` once the
