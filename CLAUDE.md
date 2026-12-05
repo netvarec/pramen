@@ -343,7 +343,7 @@ log) for independent single-writer serialization and storage.
   `toIdentity` carries `iat` like `exp` for this (declared on Identity by module augmentation in
   auth.ts). A live WebSocket re-checks `exp` AND `isIdentityRevoked` per frame and before every
   push, closing 4401 "session revoked". A broadcast looks revocation up only for the sockets it
-  is about to push to (a subscription reads a written table), once per (user, iat), in
+  is about to push to (a subscription reads a written table), once per (user, iat, jti), in
   parallel. Frames from ONE socket run strictly in arrival order (`frameTail` in the DO): the
   input gate holds only across the DO's own storage awaits, so the per-frame KV read let a
   `subscribe` be overtaken by its own `unsubscribe` and leave a zombie subscription. Waiting for a
@@ -360,6 +360,22 @@ log) for independent single-writer serialization and storage.
   same username), and the Worker refuses one below notBefore. Not `denySession`: that is
   username-scoped and would lock out the owner's next login. A token with no `iat` is refused by
   `refreshSession`.
+
+  **Per-session revocation** (one token, the user's other sessions untouched): `signToken`
+  stamps every token with a random `jti` (128 bits, base64url; `claims` may override it), and
+  `toIdentity` carries it on `Identity` like `iat`. `revokeSessionToken(kv, jti, untilExp)`
+  writes `authRevokedJti:<jti>`, TTL = the token's remaining lifetime (clamped to KV's 60 s; an
+  already-expired token writes nothing; an empty or >128-char jti throws), and
+  `isTokenRevoked(kv, jti)` reads it (no string jti: false, so legacy and external tokens stay
+  valid). It is folded INTO `isIdentityRevoked` as a third parallel read, so the Worker, the WS
+  upgrade, the DO per frame and per push, and anything else that calls it get it with no code
+  of their own. **`signOut`** (authenticated, in `authHandlers` + `createMagicLinkAuth`, the same
+  table-independent builder in both) revokes the caller's own `jti` until its `exp` (no `exp`:
+  `maxSessionTtlOf`), `{ revoked: false }` for a jti-less token. `refreshSession` mints a new
+  `jti` and deliberately does NOT revoke the old one (tabs sharing a token, a lost refresh
+  response, and open sockets pinned to the old identity would all break; KV write per refresh).
+  CMS preview links carry the minter's `u`/`ia`, not the `jti`, so signing out does not void a
+  preview link already handed out.
 
   **`deleteUser` keeps a TOMBSTONE** (inactive; `passwordHash`, `email`, `emailVerified`,
   `profile` cleared) instead of deleting the row: the username IS the identity (JWT `sub`,

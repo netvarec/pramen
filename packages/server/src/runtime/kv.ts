@@ -119,14 +119,56 @@ export async function isIssuedBeforeNotBefore(kv: Kv, username: string, iat: unk
   return typeof iat !== "number" || iat < notBefore;
 }
 
-/** Is this verified identity revoked, by the denylist or by a not-before instant newer
- * than its `iat`? Shared by the Worker (per request, the WS upgrade included) and the DO
- * (per socket frame and before each push), so the two cannot disagree on what "revoked"
- * means. An identity with no string `userId` (anonymous, a synthetic callPrivileged one)
- * is never revoked. */
-export async function isIdentityRevoked(kv: Kv, identity: { userId?: unknown; iat?: unknown } | null): Promise<boolean> {
+// --- per-session revocation (one token, by its `jti`) ---------------------------
+//
+// The two mechanisms above are username-scoped: they end EVERY session of a user. "Sign out
+// this device" or "kill this stolen cookie" wants one token only, and the user's other
+// sessions untouched. Every token `@pramen/auth` mints carries a random `jti`; revoking it
+// writes one key per token, self-expiring when the token itself does (`untilExp` is the
+// token's `exp`), so the list only ever holds tokens that could still verify.
+
+const revokedJtiKey = (jti: string): string => `authRevokedJti:${jti}`;
+
+/** A Workers KV key is at most 512 bytes; 128 UTF-16 units encode to at most 384, leaving
+ * room for the prefixes. A `jti` longer than this (only a trusted issuer
+ * could sign one) is not individually revocable: `revokeSessionToken` refuses it and
+ * `isTokenRevoked` never looks it up, rather than throwing on every request it rides. */
+export const MAX_JTI_LENGTH = 128;
+
+const revocableJti = (jti: unknown): jti is string => typeof jti === "string" && jti.length > 0 && jti.length <= MAX_JTI_LENGTH;
+
+/** Revoke the ONE token whose `jti` this is, until `untilExp` (epoch seconds, the token's
+ * `exp`), when it would have stopped verifying on its own. A token already past `untilExp`
+ * needs no entry, so nothing is written. The TTL is clamped to KV's 60s minimum. Throws for
+ * an empty or over-long `jti` (see {@link MAX_JTI_LENGTH}). */
+export async function revokeSessionToken(kv: Kv, jti: string, untilExp: number): Promise<void> {
+  if (!revocableJti(jti)) throw new Error(`pramen: cannot revoke a token by jti ${JSON.stringify(String(jti).slice(0, 32))}: empty or over ${MAX_JTI_LENGTH} chars`);
+  const remaining = Math.ceil(untilExp - Date.now() / 1000);
+  if (!Number.isFinite(remaining) || remaining <= 0) return;
+  await kv.put(revokedJtiKey(jti), "1", { expirationTtl: Math.max(MIN_KV_TTL_SECONDS, remaining) });
+}
+
+/** Has the token with this `jti` been revoked by {@link revokeSessionToken}? A token with
+ * no (string) `jti` has nothing to look up and is never revoked here: tokens minted before
+ * pramen added the claim, and an external IdP's tokens without one, stay valid. */
+export async function isTokenRevoked(kv: Kv, jti: unknown): Promise<boolean> {
+  if (!revocableJti(jti)) return false;
+  return (await kv.get(revokedJtiKey(jti))) != null;
+}
+
+/** Is this verified identity revoked, by the denylist, by a not-before instant newer than
+ * its `iat`, or by its own `jti`? Shared by the Worker (per request, the WS upgrade
+ * included) and the DO (per socket frame and before each push), so the two cannot disagree
+ * on what "revoked" means. The lookups run in parallel (the jti one only when the identity
+ * has a `jti`). An identity with no string `userId` (anonymous, a synthetic callPrivileged
+ * one) is never revoked. */
+export async function isIdentityRevoked(kv: Kv, identity: { userId?: unknown; iat?: unknown; jti?: unknown } | null): Promise<boolean> {
   const sub = typeof identity?.userId === "string" ? identity.userId : undefined;
   if (!sub) return false;
-  const [denied, stale] = await Promise.all([isSessionDenied(kv, sub), isIssuedBeforeNotBefore(kv, sub, identity?.iat)]);
-  return denied || stale;
+  const [denied, stale, revoked] = await Promise.all([
+    isSessionDenied(kv, sub),
+    isIssuedBeforeNotBefore(kv, sub, identity?.iat),
+    isTokenRevoked(kv, identity?.jti),
+  ]);
+  return denied || stale || revoked;
 }

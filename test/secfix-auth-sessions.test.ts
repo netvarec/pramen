@@ -9,6 +9,8 @@
 // - packages/server/src/worker.ts:useD1Store:session-sub-not-bound-to-store (auth half): a
 //   session minted on one store's users table was honored by the other's.
 // - packages/auth/src/index.ts:verifyPassword:unverifiable-hash-fast-path-timing-oracle.
+// - Per-session revocation: every minted token carries its own `jti`, and `signOut` revokes the
+//   caller's one until its `exp` (the Worker half is in secfix-server-config / -server-do).
 //
 // The Worker half of the credential epoch (rejecting a token whose iat is below the KV
 // notBefore entry) is @pramen/server's; here the entry is asserted as WRITTEN, by its value and
@@ -22,6 +24,7 @@ import {
   createPasswordReset,
   createUserHandlers,
   maxSessionTtlOf,
+  signToken,
   userHandlers,
   verifyPassword,
 } from "../packages/auth/src/index";
@@ -231,5 +234,56 @@ describe("a custom users table must have the auth_users shape", () => {
     const admin = { userId: "admin", roles: ["admin"] };
     await expect(h.run(members.deleteUser, h.ctx(admin), { username: "ada" })).rejects.toThrow();
     expect(h.kvPuts.some((p) => p.key.includes("ada") && p.key.toLowerCase().includes("denied"))).toBe(true);
+  });
+});
+
+describe("per-session revocation: jti and signOut", () => {
+  test("signToken gives every token its own jti; refreshSession mints a new one", async () => {
+    const a = claims(await signToken({ sub: "ada" }, "k"));
+    const b = claims(await signToken({ sub: "ada" }, "k"));
+    expect(a.jti).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(a.jti).not.toBe(b.jti);
+    expect(claims(await signToken({ sub: "ada", jti: "mine" }, "k")).jti).toBe("mine"); // claims win
+
+    const h = await harness();
+    const su = await h.run<{ token: string }>(authHandlers.signup, h.ctx(), { username: "ada", password: "password123" });
+    const old = claims(su.token);
+    const r = await h.run<{ token: string }>(authHandlers.refreshSession, h.ctx({ userId: "ada", iat: old.iat, jti: old.jti }));
+    expect(claims(r.token).jti).not.toBe(old.jti);
+    // Refresh does not revoke the token it replaces (see buildRefreshSession).
+    expect(h.kvPuts).toEqual([]);
+  });
+
+  test("signOut revokes the caller's own jti until the token's exp, and nothing else", async () => {
+    const h = await harness();
+    const exp = nowS() + 1200;
+    expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "phone", exp }))).toEqual({ revoked: true });
+    expect(h.kvPuts).toHaveLength(1);
+    expect(h.kvPuts[0]!.key).toContain("phone");
+    expect(h.kvPuts[0]!.key).not.toContain("ada"); // per token, not per user
+    expect(h.kvPuts[0]!.expirationTtl).toBeGreaterThanOrEqual(1199);
+    expect(h.kvPuts[0]!.expirationTtl).toBeLessThanOrEqual(1200);
+  });
+
+  test("a jti-less token cannot be revoked on its own: { revoked: false }, nothing written", async () => {
+    const h = await harness();
+    expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", exp: nowS() + 600 }))).toEqual({ revoked: false });
+    // Nor one whose jti is too long for a KV key: still an answer, never a 500.
+    expect(await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "x".repeat(129), exp: nowS() + 600 }))).toEqual({ revoked: false });
+    expect(h.kvPuts).toEqual([]);
+  });
+
+  test("a jti without exp is revoked for the longest session TTL", async () => {
+    const h = await harness();
+    await h.run(authHandlers.signOut, h.ctx({ userId: "ada", jti: "forever" }));
+    expect(h.kvPuts[0]!.expirationTtl).toBeGreaterThanOrEqual(maxSessionTtlOf({ AUTH_SECRET: "x" }) - 1);
+  });
+
+  test("anonymous is refused; the magic-link factory's signOut behaves the same", async () => {
+    const h = await harness();
+    await expect(h.run(authHandlers.signOut, h.ctx())).rejects.toThrow("authentication required");
+    const magic = createMagicLinkAuth({ sendEmail: () => {} });
+    expect(await h.run(magic.handlers.signOut, h.ctx({ userId: "ada@acme.test", jti: "m1", exp: nowS() + 600 }))).toEqual({ revoked: true });
+    expect(h.kvPuts.map((p) => p.key.includes("m1"))).toEqual([true]);
   });
 });

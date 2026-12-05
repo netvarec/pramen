@@ -13,13 +13,16 @@
 import type { Identity } from "./sdk/acl";
 import type { JsonObject } from "./sdk/infer";
 
-// `iat` rides the identity like `exp`: the not-before revocation (`setSessionNotBefore`)
-// compares it per request and per socket frame. Declared here by augmentation so the
-// Identity type in sdk/acl.ts names it without this file owning that one.
+// `iat` and `jti` ride the identity like `exp`: the not-before revocation
+// (`setSessionNotBefore`) compares `iat`, and per-session revocation (`revokeSessionToken`)
+// looks up `jti`, per request and per socket frame. Declared here by augmentation so the
+// Identity type in sdk/acl.ts names them without this file owning that one.
 declare module "./sdk/acl" {
   interface Identity {
     /** The verified token's `iat` (epoch seconds), when present. */
     iat?: number;
+    /** The verified token's `jti` (its unique id), when present: what `signOut` revokes. */
+    jti?: string;
   }
 }
 
@@ -278,6 +281,8 @@ function toIdentity(claims: JsonObject): Identity {
   if (typeof claims.exp === "number") identity.exp = claims.exp;
   // `iat` likewise, for the not-before check (a reset revokes tokens issued before it).
   if (typeof claims.iat === "number") identity.iat = claims.iat;
+  // `jti` too, so one session can be revoked on its own (`revokeSessionToken`).
+  if (typeof claims.jti === "string" && claims.jti !== "") identity.jti = claims.jti;
   for (const [k, v] of Object.entries(claims)) {
     if (!STANDARD_CLAIMS.has(k)) identity[k] = v; // carry custom claims (tier, …)
   }

@@ -8,12 +8,13 @@
 //  - JWKS_URL without AUTH_AUDIENCE + AUTH_ISSUER: a token the same IdP minted for any other
 //    client or directory authenticated, roles claim included. Refused the same way.
 //
-// Plus the not-before KV helpers and callPrivileged's identity on the DO path.
+// Plus the not-before KV helpers, per-session (jti) revocation through the real Worker, and
+// callPrivileged's identity on the DO path.
 
 import { describe, expect, test } from "bun:test";
 import { isLocalHost, makeWorker, misconfiguration, callPrivileged, type Env } from "../packages/server/src/worker";
 import { DEV_FILES_SECRET, DEV_SECRET, signDevToken } from "../packages/server/src/runtime/dev-token";
-import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession } from "../packages/server/src/runtime/kv";
+import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession, revokeSessionToken, isTokenRevoked } from "../packages/server/src/runtime/kv";
 
 function makeKv() {
   const m = new Map<string, string>();
@@ -213,6 +214,65 @@ describe("session not-before", () => {
     const kv = new Kv({ ...makeKv(), put: async (_k: string, _v: string, o: unknown) => void puts.push(o) } as never);
     await setSessionNotBefore(kv, "ada", 1000, 5);
     expect(puts).toEqual([{ expirationTtl: 60 }]);
+  });
+});
+
+// --- per-session revocation (jti) ------------------------------------------------
+
+describe("per-session revocation (jti)", () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+
+  test("the entry lives exactly as long as the token, clamped to KV's 60s minimum; an expired token writes nothing", async () => {
+    const puts: { key: string; ttl: unknown }[] = [];
+    const kv = new Kv({ ...makeKv(), put: async (key: string, _v: string, o: { expirationTtl?: number }) => void puts.push({ key, ttl: o?.expirationTtl }) } as never);
+    await revokeSessionToken(kv, "j-long", nowS() + 1800);
+    await revokeSessionToken(kv, "j-short", nowS() + 5);
+    await revokeSessionToken(kv, "j-dead", nowS() - 1);
+    expect(puts.map((p) => p.key)).toEqual(["app:authRevokedJti:j-long", "app:authRevokedJti:j-short"]);
+    expect(puts[0]!.ttl as number).toBeGreaterThanOrEqual(1799);
+    expect(puts[0]!.ttl as number).toBeLessThanOrEqual(1800);
+    expect(puts[1]!.ttl).toBe(60);
+  });
+
+  test("isTokenRevoked: only the revoked jti; a missing, empty or over-long jti is never looked up", async () => {
+    const kv = new Kv(makeKv() as never);
+    await revokeSessionToken(kv, "j1", nowS() + 3600);
+    expect(await isTokenRevoked(kv, "j1")).toBe(true);
+    expect(await isTokenRevoked(kv, "j2")).toBe(false);
+    expect(await isTokenRevoked(kv, undefined)).toBe(false);
+    expect(await isTokenRevoked(kv, "")).toBe(false);
+    expect(await isTokenRevoked(kv, 42)).toBe(false);
+    const huge = "x".repeat(129);
+    expect(await isTokenRevoked(kv, huge)).toBe(false);
+    await expect(revokeSessionToken(kv, huge, nowS() + 3600)).rejects.toThrow("cannot revoke");
+    await expect(revokeSessionToken(kv, "", nowS() + 3600)).rejects.toThrow("cannot revoke");
+  });
+
+  test("isIdentityRevoked: the revoked session only, never the same user's other sessions or a jti-less token", async () => {
+    const kv = new Kv(makeKv() as never);
+    await revokeSessionToken(kv, "phone", nowS() + 3600);
+    expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000, jti: "phone" })).toBe(true);
+    expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000, jti: "laptop" })).toBe(false);
+    expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000 })).toBe(false);
+  });
+
+  test("through the Worker: a revoked jti is 401 'session revoked'; the same user's other token and a jti-less token still serve", async () => {
+    const SECRET = "a-real-production-secret-value";
+    const KV = makeKv();
+    const env = { AUTH_SECRET: SECRET, KV };
+    const exp = nowS() + 3600;
+    const phone = await signDevToken({ sub: "ada", roles: ["user"], jti: "phone", exp }, SECRET);
+    const laptop = await signDevToken({ sub: "ada", roles: ["user"], jti: "laptop", exp }, SECRET);
+    const legacy = await signDevToken({ sub: "ada", roles: ["user"], exp }, SECRET);
+    const rpc = (t: string) => hit(env, "https://app.example.com/rpc/anything", { method: "POST", body: "{}", headers: { authorization: `Bearer ${t}` } });
+
+    expect((await rpc(phone)).status).toBe(200);
+    await revokeSessionToken(new Kv(KV as never), "phone", exp);
+    const revoked = await rpc(phone);
+    expect(revoked.status).toBe(401);
+    expect(revoked.body).toEqual({ ok: false, error: "session revoked", code: "unauthorized" });
+    expect((await rpc(laptop)).status).toBe(200);
+    expect((await rpc(legacy)).status).toBe(200);
   });
 });
 
