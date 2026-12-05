@@ -402,8 +402,18 @@ log) for independent single-writer serialization and storage.
   the address's other unconsumed links. `inviteColumns` (factory config, identifier-checked, no
   `USERS_TABLE_COLUMNS`, optional `schema` check) lets `inviteUser({ columns })` fill app
   columns in the SAME INSERT as the account (one statement: a second UPDATE could be cut off on
-  D1); unknown keys / non-scalar values are a 400 before any write; a re-invite never writes
-  them. A deactivated/deleted account is refused by `inviteUser` (400).
+  D1); names compared lowercased (SQLite is case-insensitive), `__proto__`/`constructor`/
+  `prototype` refused; with `schema` an unlisted NOT NULL no-default extra column fails
+  construction and a listed one is required (400); unknown keys / non-scalar values are a 400
+  before any write; a re-invite with `columns` is a 400 (never silently dropped). The INSERT is
+  `ON CONFLICT (username) DO NOTHING RETURNING`, so a concurrent first invite answers
+  `created: false` after re-checking the winning row. `inviteTtlSeconds` must be in (0, 30
+  days]. A deactivated/deleted account is refused by `inviteUser` (400).
+  **Links die with the account**: `setUserActive(false)` and `deleteUser` delete the username's
+  `auth_magic_links` rows (`dropMagicLinks`, guarded by a `sqlite_master` lookup because the
+  table exists only with `magicLinkSchema`), and `loginWithMagicLink` refuses a link whose
+  `createdAt` is before the row's `credentialsChangedAt` (so a revived tombstone never honours a
+  pre-deletion link, even one minted in a race with the delete).
 - OIDC login (`@pramen/auth`, opt-in): `createOidcAuth({ issuer, clientId, clientSecret?,
   redirectUri, successRedirect })` → `{ routes }` (spread into `app.routes`, PRE-AUTH) plus
   `oidcHandlers` (spread into handlers). Authorization code + PKCE S256, discovery via

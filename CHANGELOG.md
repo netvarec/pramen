@@ -35,7 +35,11 @@ there are no backward-compatibility guarantees yet.
   so an app value (the person the account belongs to) is never missing and a NOT NULL extra
   column can be filled. Names are checked at construction (plain identifiers, none of
   `USERS_TABLE_COLUMNS`; against the table too when `schema` is passed); an unknown key or a
-  non-scalar value is a 400 before any write; a re-invite leaves them alone, like roles.
+  non-scalar value is a 400 before any write. Names are compared case-insensitively (as SQLite
+  does) and `__proto__`/`constructor`/`prototype` are refused. With `schema`, a NOT NULL extra
+  column without a default must be listed, and an invite without its value is a 400. A
+  re-invite with `columns` is a 400 instead of dropping them. `inviteTtlSeconds` must be more
+  than 0 and at most 30 days.
 
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
@@ -113,6 +117,14 @@ there are no backward-compatibility guarantees yet.
 
 ### Fixed
 
+- **A sent magic link no longer survives deactivation or deletion (`@pramen/auth`).**
+  `setUserActive(false)` and `deleteUser` delete the user's magic links, and
+  `loginWithMagicLink` refuses a link requested before the account's `credentialsChangedAt`.
+  Before, a link already in the inbox signed in again once the account was reactivated (or a
+  deleted account's tombstone revived), which long-lived invites made a real window.
+- **Two first invites for one address no longer 500 on D1 (`@pramen/auth`).** The loser of the
+  race answers `created: false` and still sends its invite, after the same checks as any
+  existing account.
 - **A media overview follows uploads and the server's counts (`@pramen/cms-editor`).** Closing
   the `mediaUpload` slot now bumps `revision` (it only reloaded the grid), and the overview is
   remounted when `count` arrives with the capabilities, so a direct load of Media shows numbers.

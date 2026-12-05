@@ -761,32 +761,73 @@ async function inCooldown(ctx: HandlerContext, table: TokenTable, where: string,
   return last != null && Date.now() - Number(last) < cooldownMs;
 }
 
+/** The longest `inviteTtlSeconds` accepted: 30 days. An invite is a sign-in credential sitting
+ * in an inbox; past a month, sending a fresh one is the safer answer. */
+const MAX_INVITE_TTL_SECONDS = 30 * 24 * 3600;
+
+function inviteTtlMsOf(seconds: number | undefined, fallbackMs: number): number {
+  if (seconds === undefined) return fallbackMs;
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_INVITE_TTL_SECONDS) {
+    throw new Error(`@pramen/auth: inviteTtlSeconds must be > 0 and <= ${MAX_INVITE_TTL_SECONDS} (30 days), got ${JSON.stringify(seconds)}`);
+  }
+  return seconds * 1000;
+}
+
+/** Names an object key could be read through to the prototype chain; never a column name. */
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** What `checkInviteColumns` resolved: the configured names, and the NOT NULL ones without a
+ * default (an invite creating the account must carry a value for each). */
+interface InviteColumns {
+  allowed: ReadonlySet<string>;
+  required: readonly string[];
+}
+
 /** Validate `inviteColumns` at construction. They are interpolated into the invite's INSERT,
  * so, like the table name, they are constrained rather than trusted: plain identifiers, none
  * of the columns the handlers own (an invite must not set `passwordHash`, `roles` or
  * `emailVerified` around the rules that guard them), no repeats, and, given the schema,
- * columns the users table really has. */
-function checkInviteColumns(columns: string[], table: UsersTable, schema: SchemaDef | undefined): ReadonlySet<string> {
-  const builtIn: readonly string[] = USERS_TABLE_COLUMNS;
+ * columns the users table really has. SQLite resolves column names case-insensitively
+ * (`EmailVerified` writes `emailVerified`), so every comparison is on the lowercased name.
+ *
+ * With the schema, a NOT NULL extra column without a default that is NOT listed fails here: no
+ * invite could ever insert the account. One that is listed becomes `required`. */
+function checkInviteColumns(columns: string[], table: UsersTable, schema: SchemaDef | undefined): InviteColumns {
+  const builtIn = new Set<string>(USERS_TABLE_COLUMNS.map((c) => c.toLowerCase()));
+  const seen = new Set<string>();
   for (const c of columns) {
-    if (!IDENTIFIER_RE.test(c)) throw new Error(`@pramen/auth: invalid inviteColumns entry ${JSON.stringify(c)}`);
-    if (builtIn.includes(c)) throw new Error(`@pramen/auth: inviteColumns may not include the built-in column '${c}'`);
+    const lower = typeof c === "string" ? c.toLowerCase() : "";
+    if (!IDENTIFIER_RE.test(c) || PROTOTYPE_KEYS.has(lower)) throw new Error(`@pramen/auth: invalid inviteColumns entry ${JSON.stringify(c)}`);
+    if (builtIn.has(lower)) throw new Error(`@pramen/auth: inviteColumns may not include the built-in column '${c}'`);
+    if (seen.has(lower)) throw new Error(`@pramen/auth: inviteColumns lists '${c}' twice (column names are case-insensitive)`);
+    seen.add(lower);
   }
-  if (new Set(columns).size !== columns.length) throw new Error(`@pramen/auth: inviteColumns lists a column twice`);
+  const required: string[] = [];
   if (schema) {
     assertUsersTableShape(schema, table.name);
-    const missing = columns.filter((c) => !(c in schema[table.name]!.fields));
+    const fields = schema[table.name]!.fields;
+    const byLower = new Map(Object.keys(fields).map((f) => [f.toLowerCase(), f]));
+    const missing = columns.filter((c) => !byLower.has(c.toLowerCase()));
     if (missing.length > 0) throw new Error(`@pramen/auth: users table '${table.name}' has no column ${missing.join(", ")} (named in inviteColumns)`);
+    for (const [name, f] of Object.entries(fields)) {
+      if (builtIn.has(name.toLowerCase()) || !f.notNull || f.primaryKey || f.generated || f.default !== undefined || f.defaultExpr !== undefined) continue;
+      const listed = columns.find((c) => c.toLowerCase() === name.toLowerCase());
+      if (!listed) {
+        throw new Error(`@pramen/auth: users table '${table.name}' has a NOT NULL column '${name}' without a default; list it in inviteColumns, or inviteUser can never create an account`);
+      }
+      required.push(listed);
+    }
   }
-  return new Set(columns);
+  return { allowed: new Set(columns), required };
 }
 
-/** Parse `inviteUser`'s `columns`: only keys the factory configured, scalar values (a boolean
- * is stored 0/1, like every bool column). Anything else is a 400, before any write. */
+/** Parse `inviteUser`'s `columns`: only keys the factory configured (exact spelling), scalar
+ * values (a boolean is stored 0/1, like every bool column). Anything else is a 400, before any
+ * write. Built on a null-prototype object, so no key reaches `Object.prototype`. */
 function parseInviteColumns(raw: JsonValue | undefined, allowed: ReadonlySet<string>): Record<string, string | number | null> {
-  if (raw === undefined || raw === null) return {};
+  const out = Object.create(null) as Record<string, string | number | null>;
+  if (raw === undefined || raw === null) return out;
   if (typeof raw !== "object" || Array.isArray(raw)) throw new BadRequest("columns must be an object");
-  const out: Record<string, string | number | null> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (!allowed.has(key)) throw new BadRequest(`column '${key}' cannot be set by an invite`);
     if (value === null || typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) out[key] = value;
@@ -824,7 +865,7 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
   const table = usersTable(opts.table);
   const cooldownMs = resendCooldownMs(opts.resendCooldownSeconds);
   const signup = opts.signup ?? true;
-  const inviteTtlMs = opts.inviteTtlSeconds === undefined ? linkTtlMs : opts.inviteTtlSeconds * 1000;
+  const inviteTtlMs = inviteTtlMsOf(opts.inviteTtlSeconds, linkTtlMs);
   const ttlMs = (purpose: MagicLinkPurpose): number => (purpose === "invite" ? inviteTtlMs : linkTtlMs);
   const inviteColumns = checkInviteColumns(opts.inviteColumns ?? [], table, opts.schema);
 
@@ -880,23 +921,35 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
             ? input.roles
             : defaultRoles;
         // Checked before anything is written, so a bad key fails the call whole.
-        const columns = parseInviteColumns(input?.columns, inviteColumns);
+        const columns = parseInviteColumns(input?.columns, inviteColumns.allowed);
         const now = Date.now();
         // Existence check on username (== email, per magic-link convention); a re-invite
         // MUST NOT overwrite roles; that's setUserRoles's job.
-        const existing = await ctx.db.exec(`SELECT username, passwordHash, email, emailVerified, active FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
-        // The link this sends would sign its recipient into that row, together with whoever
-        // set its password without proving the address (see adoptableBy). An admin resolves
-        // it by deleting the row; granting it roles first would hand them to the squatter.
-        if (existing[0] && !adoptableBy(existing[0], email)) {
-          throw new BadRequest("an account with a password already uses this address as its username without having confirmed it; delete it before inviting");
-        }
-        // The send task would drop the link (see mayReceiveLink) and login would refuse it, so
-        // say so instead of answering ok for an email that never goes out.
-        if (existing[0] && !isActive(existing[0].active)) {
-          throw new BadRequest("this account is deactivated or deleted; reactivate it before inviting");
-        }
+        const select = `SELECT username, passwordHash, email, emailVerified, active FROM ${table.sql} WHERE username = ? LIMIT 1`;
+        /** The checks an EXISTING row must pass before it is sent an invite. */
+        const assertInvitable = (row: Row): void => {
+          // The link this sends would sign its recipient into that row, together with whoever
+          // set its password without proving the address (see adoptableBy). An admin resolves
+          // it by deleting the row; granting it roles first would hand them to the squatter.
+          if (!adoptableBy(row, email)) {
+            throw new BadRequest("an account with a password already uses this address as its username without having confirmed it; delete it before inviting");
+          }
+          // The send task would drop the link (see mayReceiveLink) and login would refuse it, so
+          // say so instead of answering ok for an email that never goes out.
+          if (!isActive(row.active)) throw new BadRequest("this account is deactivated or deleted; reactivate it before inviting");
+          // Columns are written only by the INSERT that creates the account (like roles);
+          // dropping them silently would let the caller believe they landed.
+          if (Object.keys(columns).length > 0) {
+            throw new BadRequest("this account already exists; columns are only written when an invite creates the account");
+          }
+        };
+        const existing = await ctx.db.exec(select, email);
+        if (existing[0]) assertInvitable(existing[0]);
+        let created = false;
         if (existing.length === 0) {
+          for (const c of inviteColumns.required) {
+            if (columns[c] == null) throw new BadRequest(`column '${c}' is required to create the account`);
+          }
           // Same shape as loginWithMagicLink's find-or-create path: username-only, no
           // `email` column set. The address is unproven until the link is redeemed, which is
           // when loginWithMagicLink records it. The app's `columns` go in the SAME statement:
@@ -904,9 +957,14 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
           // an account without, say, the person it belongs to, and a NOT NULL extra column
           // could not be inserted without them at all. A re-invite never writes them, like
           // roles. Names are the factory's own config (checkInviteColumns), never the input.
+          //
+          // `ON CONFLICT (username) DO NOTHING`: two first invites (or an invite and a signup)
+          // racing on D1 both pass the SELECT above; the loser's INSERT used to fail on the
+          // primary key (a 500). Now it inserts nothing and the row that won is checked like any
+          // existing one. Any other constraint (a NOT NULL or unique extra column) still throws.
           const extra = Object.keys(columns);
-          await ctx.db.exec(
-            `INSERT INTO ${table.sql} (username, passwordHash, roles, active, createdAt${extra.map((c) => `, "${c}"`).join("")}) VALUES (?, ?, ?, ?, ?${", ?".repeat(extra.length)})`,
+          const inserted = await ctx.db.exec(
+            `INSERT INTO ${table.sql} (username, passwordHash, roles, active, createdAt${extra.map((c) => `, "${c}"`).join("")}) VALUES (?, ?, ?, ?, ?${", ?".repeat(extra.length)}) ON CONFLICT (username) DO NOTHING RETURNING username`,
             email,
             "",
             JSON.stringify(roles),
@@ -914,11 +972,16 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
             now,
             ...extra.map((c) => columns[c]!),
           );
+          created = inserted.length > 0;
+          if (!created) {
+            const winner = await ctx.db.exec(select, email);
+            if (winner[0]) assertInvitable(winner[0]);
+          }
         }
         // Reuse magic-link machinery so login flow is identical whether the user was
         // self-signed-up or admin-invited.
         await requestLink(ctx, email, "invite");
-        return { ok: true, created: existing.length === 0 };
+        return { ok: true, created };
       },
       { auth: ["admin"] },
     ),
@@ -950,7 +1013,7 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
         // redemptions on D1 (no transaction there, each statement autocommits) both pass.
         const now = Date.now();
         const claimed = await ctx.db.exec(
-          "UPDATE auth_magic_links SET consumedAt = ? WHERE tokenHash = ? AND consumedAt IS NULL AND expiresAt >= ? RETURNING email",
+          "UPDATE auth_magic_links SET consumedAt = ? WHERE tokenHash = ? AND consumedAt IS NULL AND expiresAt >= ? RETURNING email, createdAt",
           now,
           await sha256Hex(input.token),
           now,
@@ -964,11 +1027,18 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
         // field (which would let a changeEmail squat another address, and would miss
         // pre-`email`-column users on upgrade, colliding on the username PK).
         const existing = await ctx.db.exec(
-          `SELECT roles, active, passwordHash, email, emailVerified FROM ${table.sql} WHERE username = ? LIMIT 1`,
+          `SELECT roles, active, passwordHash, email, emailVerified, credentialsChangedAt FROM ${table.sql} WHERE username = ? LIMIT 1`,
           email,
         );
         let roles: string[];
         if (existing.length > 0) {
+          // A link requested before the account's last credential change (a deletion, a reset,
+          // a password change) is dead, like a session issued before it: deleteUser drops the
+          // links too, but this holds even for one minted in a race with it, and a tombstone
+          // revived by reactivation never honours a pre-deletion invite. Same-second survives,
+          // as for sessions (credentialsChangedAt is in seconds, createdAt in ms).
+          const changedAt = existing[0].credentialsChangedAt;
+          if (changedAt != null && Number(claimed[0].createdAt) < Number(changedAt) * 1000) throw new Unauthorized("invalid or expired link");
           // Refused rather than adopted: see adoptableBy. Not `denySession` either, which is
           // username-scoped and would also reject the session this would mint for the owner.
           if (!adoptableBy(existing[0], email)) {
@@ -1073,6 +1143,16 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
 //    deletion stamp `credentialsChangedAt` and a KV notBefore entry (`setSessionNotBefore`), so
 //    refreshSession and the Worker refuse any token issued earlier while a fresh login works.
 
+/** Delete every magic link (sign-in or invite, sent or pending) of `username`: a magic-link
+ * account's address IS its username. The table exists only when the app spreads
+ * `magicLinkSchema`, and the user handlers do not know whether it did, so it is looked up
+ * first (sqlite_master, readable on the DO and on D1). A link deleted before its send task
+ * mints is never sent (the task finds no row); one deleted after can no longer be redeemed. */
+async function dropMagicLinks(ctx: HandlerContext, username: string): Promise<void> {
+  const exists = await ctx.db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'auth_magic_links' LIMIT 1");
+  if (exists.length > 0) await ctx.db.exec("DELETE FROM auth_magic_links WHERE email = ?", username);
+}
+
 /** SQLite has no bool: `active` is stored 0/1 (NULL on a pre-column row = active). */
 function isActive(v: CellValue): boolean {
   return v == null || Number(v) !== 0;
@@ -1148,7 +1228,9 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
      * refreshSession, AND revokes OUTSTANDING tokens immediately via the KV denylist (the
      * Worker fails them closed), so revocation no longer waits out the token TTL. The
      * denylist entry self-expires at the longest session TTL. Reactivating LIFTS the entry (it is
-     * username-scoped, so a stale entry would otherwise lock out even a fresh login). */
+     * username-scoped, so a stale entry would otherwise lock out even a fresh login).
+     * Deactivating also deletes the user's magic links, so one already in the inbox does not
+     * sign in again after a reactivation. */
     setUserActive: mutation(async (ctx, input: { username: string; active: boolean }) => {
       if (typeof input?.username !== "string" || input.username.length === 0) throw new BadRequest("username is required");
       if (typeof input?.active !== "boolean") throw new BadRequest("active must be a boolean");
@@ -1158,8 +1240,11 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       const updated = await usersDb(ctx).update(table, input.username, { active: input.active });
       if (!updated) throw new BadRequest("user not found");
       // KV is not part of the mutation's transaction, so do it after the update succeeds.
-      if (input.active === false) await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
-      else await allowSession(ctx.kv, input.username);
+      if (input.active === false) {
+        await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
+        // A link already in an inbox must not work again after a reactivation.
+        await dropMagicLinks(ctx, input.username);
+      } else await allowSession(ctx.kv, input.username);
       return updated;
     }),
 
@@ -1171,7 +1256,8 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
      * signed up again straight away by anyone, who would then own the deleted user's surviving
      * rows, and could be handed the deleted user's still-valid sessions by a later reactivation.
      * The tombstone keeps signup, the magic link, invites and OIDC refusing the name ("username
-     * is taken" / "account is deactivated"), and its email is released for a new account.
+     * is taken" / "account is deactivated"), its magic links are deleted (and any older one is
+     * refused by credentialsChangedAt), and its email is released for a new account.
      *
      * So the write is an UPDATE of `active`: the admin UPDATE policy authorizes it, not the
      * delete policy (`authPolicies().admin` grants both; a custom ACL must too). */
@@ -1190,6 +1276,10 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       // Revoke outstanding tokens now (the denylist, lifted again by a reactivation), and for
       // good (notBefore), so reactivating the tombstone never revives a pre-deletion session.
       await retireEarlierSessions(ctx, users, input.username);
+      // Magic links (an invite can live for days) die with the account, so reviving the
+      // tombstone never honours one. Last, because the credentialsChangedAt stamped just above
+      // already makes loginWithMagicLink refuse every earlier link.
+      await dropMagicLinks(ctx, input.username);
       return { ok: true };
     }),
 

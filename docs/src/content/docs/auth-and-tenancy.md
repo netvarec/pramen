@@ -371,19 +371,25 @@ const handlers = { ...authHandlers, ...magic /* … */ };
   invite does not count); a request inside
   the window still answers `{ ok: true }` and sends nothing. `createPasswordReset` and
   `createEmailVerification` take the same option. It stops one caller mail-bombing one inbox
-  from your sending domain; a rate limit across addresses belongs at the edge.
+  from your sending domain; a rate limit across addresses belongs at the edge. On D1, two
+  requests landing at the same instant can both pass the cooldown check (no transaction spans
+  it), so read it as "about one link per window", not a hard limit.
 - **`loginWithMagicLink({ token })`** → `{ token, user }`. Consumes the token in one
   conditional statement (so two concurrent redemptions on D1 cannot both pass) and
   find-or-creates the user. It refuses a row with a password that never proved the address
   (see the OIDC section above), and records the proven address as the row's verified `email`
   when no other row holds it. Redeeming a link retires every other pending link for the
-  address, so an accepted invite leaves no sign-in link live, and the reverse.
+  address, so an accepted invite leaves no sign-in link live, and the reverse. A link
+  requested before the account's last credential change (a deletion, a password reset or
+  change) is refused, like a session issued before it.
 - **`refreshSession()`**: the same handler `authHandlers` exposes, at this factory's
   configured TTL. Passwordless users renew without a new email round-trip.
 - **`inviteUser({ email, roles?, columns? })`** (admin only) creates a passwordless account
   with those roles and sends it an **invite** link. Re-inviting an existing account resends the
-  invite and leaves its roles (and `columns`) alone; a deactivated or deleted account is
-  refused (400).
+  invite and leaves its roles alone; passing `columns` for one is a 400 (they are only written
+  when the invite creates the account), and so is a deactivated or deleted account. Two first
+  invites racing for the same address (on D1) do not fail: the one that loses answers
+  `created: false` and still sends its invite.
 
 **Invites.** An invite is a magic link of its own kind (`auth_magic_links.purpose`):
 
@@ -394,7 +400,9 @@ const handlers = { ...authHandlers, ...magic /* … */ };
 - **Its own lifetime: `inviteTtlSeconds`** (default `linkTtlSeconds`). An invite often waits
   days to be opened, so it is usually set longer, e.g. `7 * 24 * 3600`. That makes it a
   longer-lived credential: still stored only as a hash and good for one sign-in, but whoever
-  reads the inbox within that window gets in. Pick the shortest window your users need.
+  reads the inbox within that window gets in. Pick the shortest window your users need; more
+  than 30 days is refused at construction. Deactivating or deleting the account deletes its
+  pending links, so reactivating it later does not bring an old invite back.
 - **`sendEmail` is told which one it is** (`purpose: "login" | "invite"`), so the invite can
   say "you're invited" and the right expiry.
 - **App columns on the account: `inviteColumns`.** List the extra columns of your users table
@@ -416,10 +424,13 @@ await pramen.call("inviteUser", { email: "ada@example.com", roles: ["user"], col
 
   Column names come only from the factory config, never from the request: each must be a plain
   identifier and not one of the built-in `USERS_TABLE_COLUMNS` (an invite cannot set
-  `passwordHash`, `roles` or `emailVerified` around their own rules). A key not listed, or a
-  value that is not a string, number, boolean or null, is a 400 before anything is written.
-  The values are written only when the invite creates the account. With a NOT NULL extra
-  column, also pass `signup: false`: a sign-up through `loginWithMagicLink` has no value for it.
+  `passwordHash`, `roles` or `emailVerified` around their own rules; SQLite column names are
+  case-insensitive, so `EmailVerified` is refused too). A key not listed, or a value that is
+  not a string, number, boolean or null, is a 400 before anything is written. With `schema`,
+  a NOT NULL extra column without a default must be listed (else construction fails), and an
+  invite without a value for it is a 400 naming the column; without `schema` the database
+  refuses that INSERT instead, with its own error. With a NOT NULL extra column, also pass
+  `signup: false`: a sign-up through `loginWithMagicLink` has no value for it.
 
 **Invite-only: `signup: false`.** By default a magic link signs up whoever owns the address:
 `loginWithMagicLink` creates the account. For a closed app (a family site, an internal tool)
@@ -549,7 +560,9 @@ Either way a password change retires every earlier session, the caller's own inc
 to it (`pramen.setToken(token)`) or the next request answers 401.
 
 Deactivating or deleting a user **revokes their outstanding tokens immediately**: the
-handlers write a KV denylist entry the Worker enforces. A `setUserRoles` change is
+handlers write a KV denylist entry the Worker enforces. They also delete the user's magic links
+(sign-in and invite, sent or not), so a link waiting in the inbox does not work again after a
+reactivation. A `setUserRoles` change is
 softer: it lands on the user's next `refreshSession` (or login). Both are covered in
 [Sessions & revocation](#sessions-revocation).
 
