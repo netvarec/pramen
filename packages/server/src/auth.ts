@@ -158,18 +158,50 @@ interface Jwk extends JsonWebKey {
 
 const SINGLE_KEY = "\0single";
 
+/** How long a JWKS fetch another caller started may stay unsettled before a waiter stops
+ * trusting it and fetches the keys itself. See `JwksStrategy.refresh`. */
+export const JWKS_FETCH_STALE_MS = 10_000;
+
+interface KeyFetch {
+  promise: Promise<void>;
+  startedAt: number;
+}
+
+/** Resolves true when `p` settles within `ms`, false when the timer fires first. The timer is
+ * created by the CALLER, so it lives in the caller's invocation, not the one that started `p`. */
+function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), Math.max(0, ms));
+  });
+  return Promise.race([p.then(() => true, () => true), expired]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 /** RS256 verified against a remote JWKS. Public keys are fetched once and cached
  * (TTL); a token with an unknown `kid` triggers one forced refetch to pick up key
- * rotation. Stale keys are kept if a refetch fails. */
+ * rotation. Stale keys are kept if a refetch fails.
+ *
+ * One instance is shared by every request in the isolate (`strategyFor`, the OIDC verifier),
+ * and so is its in-flight key fetch. That is the per-isolate I/O memo of #51: a fetch belongs to
+ * the invocation that started it, and if that invocation is canceled (its client disconnects)
+ * the fetch NEVER SETTLES. A waiter therefore waits for someone else's fetch only up to
+ * `fetchStaleMs` from its start, on its own timer, then fetches the keys itself. A wedged fetch
+ * costs later requests at most that long, never the isolate's lifetime. */
 export class JwksStrategy implements VerifyStrategy {
   private keys = new Map<string, CryptoKey>();
   private fetchedAt = 0;
-  private inflight: Promise<void> | null = null;
+  /** Start time of the fetch whose keys are installed, so a slow older fetch that settles late
+   * cannot overwrite the keys of a newer one. */
+  private keysFrom = 0;
+  private inflight: KeyFetch | null = null;
 
   constructor(
     readonly url: string,
     private readonly ttlMs = 600_000,
     private readonly opts: VerifyOptions = {},
+    private readonly fetchStaleMs = JWKS_FETCH_STALE_MS,
   ) {}
 
   verify(token: string): Promise<JsonObject | null> {
@@ -203,18 +235,33 @@ export class JwksStrategy implements VerifyStrategy {
 
   private async refresh(force: boolean): Promise<void> {
     if (!force && this.keys.size > 0 && Date.now() - this.fetchedAt < this.ttlMs) return;
-    if (this.inflight) return this.inflight;
-    this.inflight = this.fetchKeys();
+    for (;;) {
+      const live = this.inflight;
+      if (!live) break;
+      const age = Date.now() - live.startedAt;
+      if (age >= this.fetchStaleMs) break; // orphaned: fetch ourselves
+      if (await settlesWithin(live.promise, this.fetchStaleMs - age)) return;
+      // Still unsettled at the stale mark. Join a fresh replacement if another waiter already
+      // started one, else start our own (the loop sees `live` stale and breaks).
+    }
+    // The STARTER awaits its own fetch outright: it runs in this invocation, so if this await
+    // is alive, so is the fetch.
+    const startedAt = Date.now();
+    const record: KeyFetch = { promise: this.fetchKeys(startedAt), startedAt };
+    this.inflight = record;
     try {
-      await this.inflight;
+      await record.promise;
     } finally {
-      this.inflight = null;
+      // Only clear our own record: a replacement started while we hung must survive us.
+      if (this.inflight === record) this.inflight = null;
     }
   }
 
-  private async fetchKeys(): Promise<void> {
+  private async fetchKeys(startedAt: number): Promise<void> {
     try {
-      const res = await fetch(this.url);
+      // Capped like a waiter's patience, so a live request whose own fetch hangs (an endpoint
+      // that never answers) gives up too instead of waiting for the platform's limit.
+      const res = await fetch(this.url, { signal: AbortSignal.timeout(this.fetchStaleMs) });
       if (!res.ok) return; // keep stale keys
       const body = (await res.json()) as { keys?: Jwk[] };
       const next = new Map<string, CryptoKey>();
@@ -229,8 +276,9 @@ export class JwksStrategy implements VerifyStrategy {
         );
         next.set(jwk.kid ?? SINGLE_KEY, key);
       }
-      if (next.size > 0) {
+      if (next.size > 0 && startedAt >= this.keysFrom) {
         this.keys = next;
+        this.keysFrom = startedAt;
         this.fetchedAt = Date.now();
       }
     } catch {
@@ -284,22 +332,12 @@ function toIdentity(claims: JsonObject): Identity {
   return identity;
 }
 
-/** The caller behind a request: `identity` is null for no bearer token (anonymous), and
- * `rejected` is true when a bearer token WAS sent and did not verify (expired, forged,
- * malformed, signed by a rotated secret or key). The Worker answers a rejected token 401
- * rather than serving it as anonymous: otherwise a client cannot tell "your session is over"
- * from "you may not see this" (#76), and a revoked token already fails closed the same way. */
-export async function authenticate(request: Request, strategy: VerifyStrategy): Promise<{ identity: Identity | null; rejected: boolean }> {
-  const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!token) return { identity: null, rejected: false };
+/** Verify a session token, however it was carried (bearer header, cookie), and map its claims
+ * to an Identity (system roles stripped), or null when it does not verify. The one place a
+ * token becomes an identity, so every transport gets the same `toIdentity`. */
+export async function verifySession(token: string, strategy: VerifyStrategy): Promise<Identity | null> {
   const claims = await strategy.verify(token);
-  return claims ? { identity: toIdentity(claims), rejected: false } : { identity: null, rejected: true };
-}
-
-/** {@link authenticate} without the distinction: null for anonymous AND for a token that did
- * not verify. For callers that only need "who, if anyone". */
-export async function resolveIdentity(request: Request, strategy: VerifyStrategy): Promise<Identity | null> {
-  return (await authenticate(request, strategy)).identity;
+  return claims ? toIdentity(claims) : null;
 }
 
 /** May this identity address the given tenant? Gates `X-Pramen-Tenant` so a caller
