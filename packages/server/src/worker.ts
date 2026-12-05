@@ -5,7 +5,7 @@
 // returned fetch with the matching DO class; a consumer just re-exports both.
 
 import { authorizeTenant, isAdmin } from "./auth";
-import { authenticateRequest, misconfiguration } from "./request-auth";
+import { authenticateRequest, isWebSocketUpgrade, misconfiguration } from "./request-auth";
 import { dispatch, tasksFacade, bindTasks } from "./runtime/dispatch";
 import type { BootstrapFn, EnvBag } from "./sdk/handlers";
 import type { JsonValue } from "./sdk/infer";
@@ -611,7 +611,8 @@ export function makeWorker(app: PramenApp) {
       return new Response(null, { status: 204, headers: cors });
     }
 
-    const isWs = request.headers.get("Upgrade") === "websocket";
+    // Case-insensitive, and the same test authenticateRequest applies its Origin rule on.
+    const isWs = isWebSocketUpgrade(request);
 
     // Browser WebSockets can't set headers, so /live accepts the bearer token and
     // tenant via the query string; fold them into headers for the rest of the flow.

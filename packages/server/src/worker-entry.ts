@@ -17,8 +17,10 @@ export {
   sessionCookie,
   clearSessionCookie,
   sessionCookieName,
+  isWebSocketUpgrade,
   DEFAULT_SESSION_COOKIE,
   type AuthenticateRequestOptions,
   type RequestAuth,
   type SessionCookieOptions,
+  type LocalDevEnv,
 } from "./request-auth";

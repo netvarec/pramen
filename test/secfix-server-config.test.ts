@@ -16,7 +16,7 @@ import { describe, expect, test } from "bun:test";
 import { isLocalHost, makeWorker, misconfiguration, callPrivileged, type Env } from "../packages/server/src/worker";
 import { DEV_FILES_SECRET, DEV_SECRET, signDevToken } from "../packages/server/src/runtime/dev-token";
 import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession } from "../packages/server/src/runtime/kv";
-import { authenticateRequest, clearSessionCookie, DEFAULT_SESSION_COOKIE, sessionCookie, sessionCookieName } from "../packages/server/src/request-auth";
+import { authenticateRequest, clearSessionCookie, DEFAULT_SESSION_COOKIE, isWebSocketUpgrade, jwksCacheKey, sessionCookie, sessionCookieName, strategyFor } from "../packages/server/src/request-auth";
 import { authHandlers } from "../packages/auth/src/index";
 import { claims, harness, SECRET as AUTH_TEST_SECRET } from "./secfix-auth-harness";
 
@@ -333,6 +333,45 @@ describe("authenticateRequest", () => {
     expect((await authenticateRequest(cookieReq(wrongIss), { ...envWith(), AUTH_ISSUER: "me" } as Env, { cookie: DEFAULT_SESSION_COOKIE })).reason).toBe("invalid");
   });
 
+  test("makeWorker reads no cookie: without the opt-in there is no ambient session on /rpc", async () => {
+    const token = await sign({ sub: "ada", roles: ["admin"] });
+    const { PRAMEN, seen } = fakeDo();
+    const res = await makeWorker(app).fetch(
+      new Request(`${ORIGIN}/rpc/x`, { method: "POST", body: "{}", headers: { cookie: `__Host-pramen=${token}; pramen=${token}`, origin: ORIGIN } }),
+      { KV: makeKv(), PRAMEN, FILES: {}, AUTH_SECRET: SECRET } as never,
+      ectx,
+    );
+    expect(res.status).toBe(200);
+    expect(seen[0]!.headers.get("x-pramen-identity")).toBeNull();
+  });
+
+  test("on https the bare (unprefixed) name is ignored; only __Host-pramen counts", async () => {
+    const token = await sign({ sub: "ada" });
+    const r = await authenticateRequest(new Request(`${ORIGIN}/`, { headers: { cookie: `pramen=${token}` } }), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(r).toEqual({ identity: null, rejected: false, revoked: false, via: null });
+    // A plain-http LAN host without the opt-in is not local dev either.
+    const lan = await authenticateRequest(new Request("http://10.0.0.5/", { headers: { cookie: `pramen=${token}` } }), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(lan.via).toBeNull();
+  });
+
+  test("of two cookies with the session's name, the first one counts", async () => {
+    const ada = await sign({ sub: "ada" });
+    const bob = await sign({ sub: "bob" });
+    const r = await authenticateRequest(new Request(`${ORIGIN}/`, { headers: { cookie: `__Host-pramen=${ada}; other=1; __Host-pramen=${bob}` } }), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(r.identity?.userId).toBe("ada");
+  });
+
+  test("the Upgrade header is matched case-insensitively, in the Worker and here alike", async () => {
+    const token = await sign({ sub: "ada" });
+    for (const upgrade of ["websocket", "WebSocket", "WEBSOCKET"]) {
+      const req = new Request(`${ORIGIN}/live`, { headers: { upgrade, cookie: `__Host-pramen=${token}`, "sec-fetch-site": "same-origin" } });
+      expect(isWebSocketUpgrade(req)).toBe(true);
+      // Treated as an upgrade: Sec-Fetch-Site alone is not enough, an Origin is required.
+      expect((await authenticateRequest(req, envWith(), { cookie: DEFAULT_SESSION_COOKIE })).reason).toBe("cross_origin");
+    }
+    expect(isWebSocketUpgrade(new Request(`${ORIGIN}/live`))).toBe(false);
+  });
+
   test("refuses to authenticate where the Worker refuses to serve", async () => {
     const forged = await signDevToken({ sub: "attacker", roles: ["admin"] }, DEV_SECRET);
     const env = { AUTH_SECRET: DEV_SECRET, KV: makeKv() } as unknown as Env;
@@ -345,6 +384,21 @@ describe("authenticateRequest", () => {
       { cookie: DEFAULT_SESSION_COOKIE },
     );
     expect(local.identity?.userId).toBe("ada");
+  });
+});
+
+describe("JWKS strategy cache", () => {
+  const base = { JWKS_URL: "https://idp/jwks", AUTH_AUDIENCE: "a", AUTH_ISSUER: "i" } as Env;
+  test("keyed on the URL and every claim option; alternating envs keep their own instance", () => {
+    expect(jwksCacheKey(base)).toBe(JSON.stringify(["https://idp/jwks", false, "a", "i"]));
+    for (const other of [{ AUTH_AUDIENCE: "b" }, { AUTH_ISSUER: "j" }, { AUTH_REQUIRE_EXP: "true" }, { JWKS_URL: "https://idp/other" }]) {
+      expect(jwksCacheKey({ ...base, ...other } as Env)).not.toBe(jwksCacheKey(base));
+    }
+    const a = strategyFor(base);
+    const b = strategyFor({ ...base, AUTH_AUDIENCE: "b" } as Env);
+    expect(b).not.toBe(a);
+    expect(strategyFor(base)).toBe(a);
+    expect(strategyFor({ ...base, AUTH_AUDIENCE: "b" } as Env)).toBe(b);
   });
 });
 
@@ -365,12 +419,23 @@ describe("session cookie helpers", () => {
   });
 
   test("plain-http local dev drops Secure and __Host-; a plain-http public host keeps both", () => {
-    for (const req of [local, lan]) {
-      expect(sessionCookie(jwt(), { request: req })).toBe(`pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax`);
-      expect(clearSessionCookie({ request: req })).toBe("pramen=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-      expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req)).toBe("pramen");
+    const lanDev = { PRAMEN_DEV_ALLOW_LAN: "true" };
+    for (const [req, env] of [[local, undefined], [lan, lanDev]] as const) {
+      expect(sessionCookie(jwt(), { request: req, env })).toBe(`pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax`);
+      expect(clearSessionCookie({ request: req, env })).toBe("pramen=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+      expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, env)).toBe("pramen");
     }
     expect(sessionCookie(jwt(), { request: plainProd })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+  });
+
+  test("a private-network host is local only under PRAMEN_DEV_ALLOW_LAN, like the deployment guard", () => {
+    // A proxy forwarding to http://10.x or *.local must not downgrade a production cookie.
+    for (const url of ["http://192.168.1.20:4321/", "http://10.0.0.5/", "http://box.local/"]) {
+      const req = new Request(url);
+      expect(sessionCookie(jwt(), { request: req })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+      expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, { PRAMEN_DEV_ALLOW_LAN: "false" })).toBe("__Host-pramen");
+      expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, { PRAMEN_DEV_ALLOW_LAN: "true" })).toBe("pramen");
+    }
   });
 
   test("refuses a value or name that would inject attributes", () => {

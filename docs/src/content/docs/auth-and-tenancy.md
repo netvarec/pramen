@@ -631,8 +631,11 @@ roles are stripped, `iat`/`exp` and custom claims carried), and the same revocat
 that reads only `identity` still fails closed. An `Authorization: Bearer` header wins over the
 cookie, and a bearer that does not verify is rejected, not retried as the cookie. It throws
 where the Worker refuses to serve (dev-only secrets on a non-local host, JWKS without audience
-and issuer), so the app's pages cannot accept tokens its API would refuse. The Worker's own
-fetch goes through the same function, so the two cannot drift.
+and issuer), so the app's pages cannot accept tokens its API would refuse. The error message
+names the hostname and the offending settings: catch it, log it, and answer a generic `500`
+instead of showing it. The Worker's own fetch goes through the same function, so the two cannot
+drift. `request.url` must be the URL the browser used (what Cloudflare hands a Worker): the
+origin check and the local-dev cookie rules below read it.
 
 **CSRF.** A browser attaches a cookie by itself, so a cookie session needs proof the request
 came from your own pages. On any method other than GET/HEAD/OPTIONS, and on a WebSocket
@@ -643,17 +646,23 @@ would let any site sign your users out. `sameOriginOnly: true` applies the check
 for routes where a GET changes something. Keep GET handlers free of side effects: `SameSite=Lax`
 still sends the cookie on a top-level navigation from another site (which is what makes a link
 to a members-only page arrive signed in). `isSameOrigin(request)` is exported for your own
-state-changing routes.
+state-changing routes. Plain-http LAN dev (a phone on `http://192.168…`) is not a secure
+context, so browsers send no `Sec-Fetch-Site` there; a POST still carries `Origin`, but anything
+without it reads as cross-origin and is refused. That fails closed; test cookie flows on
+`localhost` or https.
 
 **Setting and clearing the cookie.** `sessionCookie(token, { request, name?, maxAge? })` returns
 a `Set-Cookie` value: `HttpOnly` (no script can read it), `Secure`, `Path=/`, `SameSite=Lax`,
 named `__Host-pramen` by default (the `__Host-` prefix stops a sibling subdomain from planting or
 shadowing it). `Max-Age` defaults to the token's remaining lifetime, so the cookie never outlives
-the session. On plain http to a loopback or private-network host (local dev) it drops `Secure`
-and the `__Host-` prefix, which a browser would refuse there; on any other host it keeps both,
-so plain-http production gets no session rather than one sent in the clear. The name therefore
-depends on the request: `clearSessionCookie({ request, name? })` and `sessionCookieName(name,
-request)` resolve it the same way, and `authenticateRequest` reads it the same way.
+the session. On plain http to a local host it drops `Secure` and the `__Host-` prefix, which a
+browser would refuse there. "Local" means what it means for the deployment guard: a loopback
+host, and a private-network one (`10.x`, `192.168.x`, `*.local`…) only with
+`PRAMEN_DEV_ALLOW_LAN=true`, so pass `env` (`sessionCookie(token, { request, env })`) if you use
+that. On any other host it keeps both, so plain-http production gets no session rather than one
+sent in the clear. The name therefore depends on the request: `clearSessionCookie({ request,
+env? })` and `sessionCookieName(name, request, env?)` resolve it the same way, and
+`authenticateRequest` reads it the same way.
 
 The route that sets the cookie is yours (the Worker never sets one on `login`). Guard it like
 any state change, and verify the token before storing it:

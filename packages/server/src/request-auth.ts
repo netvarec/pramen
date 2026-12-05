@@ -97,17 +97,27 @@ const verifyOptsFor = (env: Env): VerifyOptions => ({
 /** JwksStrategy caches fetched public keys, so keep one per isolate rather than one per
  * request. Keyed on the URL AND the claim options it was built with: keyed on the URL alone,
  * a second env in the same isolate (a test, another app) would inherit the first one's
- * audience and issuer. HmacStrategy is stateless. */
-let jwksCache: { key: string; strategy: JwksStrategy } | undefined;
+ * audience and issuer. A map, not one slot, so two envs alternating in one isolate do not
+ * keep throwing each other's key cache away. Bounded by the configurations an isolate sees
+ * (a handful). HmacStrategy is stateless. */
+const jwksCache = new Map<string, JwksStrategy>();
+
+/** The cache key of a JWKS configuration: the URL plus every claim option the strategy
+ * captures at construction. Exported for tests. */
+export const jwksCacheKey = (env: Env): string => {
+  const opts = verifyOptsFor(env);
+  return JSON.stringify([env.JWKS_URL, opts.requireExp, opts.audience, opts.issuer]);
+};
 
 /** The strategy the deployment's env selects: JWKS (RS256) when `JWKS_URL` is set, else
  * HS256 over `AUTH_SECRET`. */
 export function strategyFor(env: Env): VerifyStrategy {
   const opts = verifyOptsFor(env);
   if (env.JWKS_URL) {
-    const key = JSON.stringify([env.JWKS_URL, opts.requireExp, opts.audience, opts.issuer]);
-    if (jwksCache?.key !== key) jwksCache = { key, strategy: new JwksStrategy(env.JWKS_URL, undefined, opts) };
-    return jwksCache.strategy;
+    const key = jwksCacheKey(env);
+    let strategy = jwksCache.get(key);
+    if (!strategy) jwksCache.set(key, (strategy = new JwksStrategy(env.JWKS_URL, undefined, opts)));
+    return strategy;
   }
   return new HmacStrategy(env.AUTH_SECRET, opts);
 }
@@ -120,6 +130,13 @@ export const DEFAULT_SESSION_COOKIE = "__Host-pramen";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+/** Is this a WebSocket upgrade? Header values are compared case-insensitively (RFC 6455 says
+ * the `Upgrade` token is case-insensitive), and the Worker and `authenticateRequest` both ask
+ * through this, so they can never disagree about which rules (the Origin check) apply. */
+export function isWebSocketUpgrade(request: Request): boolean {
+  return request.headers.get("upgrade")?.toLowerCase() === "websocket";
+}
+
 /** Did this request come from a page on the request's own origin? `Sec-Fetch-Site:
  * same-origin` (sent by every current browser) or an `Origin` header equal to the request's
  * origin. Neither header present proves nothing, so that is NOT same-origin. Exported for apps
@@ -130,17 +147,26 @@ export function isSameOrigin(request: Request): boolean {
   return origin !== null && origin === new URL(request.url).origin;
 }
 
-/** Plain http to a loopback or private-network host: local dev, where a browser drops a
- * `Secure` cookie (and every `__Host-`/`__Secure-` name) because the page is not https. Only
- * there is the cookie downgraded; on any other host it keeps both, so a plain-http
- * production request gets no session rather than one sent in the clear. */
-const insecureLocal = (url: URL): boolean => url.protocol === "http:" && isLocalHost(url.hostname, { lan: true });
+/** The part of env that decides whether a private-network host counts as local dev. */
+export type LocalDevEnv = Pick<Env, "PRAMEN_DEV_ALLOW_LAN">;
+
+/** Plain http to a LOCAL host, judged exactly like `misconfiguration` judges it: loopback, and
+ * private-network names only under `PRAMEN_DEV_ALLOW_LAN=true`. That is local dev, where a
+ * browser drops a `Secure` cookie (and every `__Host-`/`__Secure-` name) because the page is
+ * not https. Only there is the cookie downgraded; on any other host it keeps both, so a
+ * plain-http production request gets no session rather than one sent in the clear. Without
+ * the LAN opt-in, a proxy forwarding to `http://10.x` or `*.local` would otherwise downgrade a
+ * production cookie. `request.url` must be the URL the BROWSER used (what Cloudflare hands a
+ * Worker); an app that rewrites it to an internal address gets the wrong answer here. */
+const insecureLocal = (url: URL, env?: LocalDevEnv): boolean =>
+  url.protocol === "http:" && isLocalHost(url.hostname, { lan: env?.PRAMEN_DEV_ALLOW_LAN === "true" });
 
 /** The name a session cookie actually has on this request: `name` itself, or on plain-http
- * local dev the same name without its `__Host-`/`__Secure-` prefix (which requires `Secure`).
- * Setting, clearing and reading all go through this, so they always agree. */
-export function sessionCookieName(name: string, request: Request): string {
-  return insecureLocal(new URL(request.url)) ? name.replace(/^__(Host|Secure)-/, "") : name;
+ * local dev (see `insecureLocal`) the same name without its `__Host-`/`__Secure-` prefix (which
+ * requires `Secure`). Setting, clearing and reading all go through this, so they always agree.
+ * Pass the env when it may set `PRAMEN_DEV_ALLOW_LAN`. */
+export function sessionCookieName(name: string, request: Request, env?: LocalDevEnv): string {
+  return insecureLocal(new URL(request.url), env) ? name.replace(/^__(Host|Secure)-/, "") : name;
 }
 
 /** A cookie value from the request's `Cookie` header, or null. The first occurrence wins.
@@ -211,8 +237,14 @@ function assertConfigured(env: Env, request: Request): void {
  * GET handlers free of side effects: a top-level navigation from another site carries a
  * `SameSite=Lax` cookie.
  *
+ * Plain-http LAN dev (`PRAMEN_DEV_ALLOW_LAN`) is not a secure context, so a browser sends no
+ * `Sec-Fetch-Site` there; a request without `Origin` then reads as cross-origin and is refused
+ * (fails closed). Test unsafe cookie routes on localhost or https.
+ *
  * Throws when the deployment is misconfigured (dev-only secrets on a non-local host, JWKS
- * without audience and issuer): the condition under which the Worker refuses to serve. */
+ * without audience and issuer): the condition under which the Worker refuses to serve. The
+ * message names the hostname and the offending settings, so catch it, log it, and answer a
+ * generic 500 rather than echoing it to the visitor. */
 export async function authenticateRequest(request: Request, env: Env, opts: AuthenticateRequestOptions = {}): Promise<RequestAuth> {
   assertConfigured(env, request);
   const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -222,9 +254,9 @@ export async function authenticateRequest(request: Request, env: Env, opts: Auth
     token = bearer;
     via = "bearer";
   } else {
-    const cookie = opts.cookie ? readCookie(request, sessionCookieName(opts.cookie, request)) : null;
+    const cookie = opts.cookie ? readCookie(request, sessionCookieName(opts.cookie, request, env)) : null;
     if (!cookie) return { identity: null, rejected: false, revoked: false, via: null };
-    const isUpgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    const isUpgrade = isWebSocketUpgrade(request);
     const mustBeSameOrigin = opts.sameOriginOnly || isUpgrade || !SAFE_METHODS.has(request.method.toUpperCase());
     // Every browser sends `Origin` on a WebSocket handshake, so require exactly that there.
     const sameOrigin = isUpgrade ? request.headers.get("origin") === new URL(request.url).origin : isSameOrigin(request);
@@ -245,7 +277,7 @@ const TOKEN_VALUE = /^[A-Za-z0-9._-]+$/; // a JWT (base64url + dots): nothing a 
 
 export interface SessionCookieOptions {
   /** Cookie name, default {@link DEFAULT_SESSION_COOKIE}. Use the same name for
-   * `authenticateRequest({ cookie })`, `clearSessionCookie` and the Worker's `AUTH_COOKIE`. */
+   * `authenticateRequest({ cookie })` and `clearSessionCookie`. */
   name?: string;
   /** Lifetime in seconds. Default: until the token's own `exp`, so the cookie never outlives
    * the session it carries (a token without `exp` gets a browser-session cookie). */
@@ -253,6 +285,9 @@ export interface SessionCookieOptions {
   /** The request being answered: decides `Secure` and the `__Host-` prefix (both dropped
    * only on plain-http local dev, see {@link sessionCookieName}). */
   request: Request;
+  /** The Worker env, read only for `PRAMEN_DEV_ALLOW_LAN` (a private-network host counts as
+   * local dev only under it). Omit it and only loopback hosts do. */
+  env?: LocalDevEnv;
 }
 
 /** Seconds until the token's `exp`, read WITHOUT verifying it (it only sizes the cookie; the
@@ -267,10 +302,10 @@ function secondsUntilExp(token: string): number | null {
   }
 }
 
-function cookieAttributes(name: string, request: Request): { name: string; attrs: string } {
+function cookieAttributes(name: string, request: Request, env?: LocalDevEnv): { name: string; attrs: string } {
   if (!COOKIE_NAME.test(name)) throw new Error(`pramen: invalid cookie name '${name}'`);
-  const secure = !insecureLocal(new URL(request.url));
-  return { name: sessionCookieName(name, request), attrs: `Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}` };
+  const secure = !insecureLocal(new URL(request.url), env);
+  return { name: sessionCookieName(name, request, env), attrs: `Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}` };
 }
 
 /** A `Set-Cookie` value carrying a session token: `HttpOnly` (no script can read it), `Secure`,
@@ -280,14 +315,14 @@ function cookieAttributes(name: string, request: Request): { name: string; attrs
  * which the browser would otherwise refuse. */
 export function sessionCookie(token: string, opts: SessionCookieOptions): string {
   if (!TOKEN_VALUE.test(token)) throw new Error("pramen: a session token must be a JWT");
-  const { name, attrs } = cookieAttributes(opts.name ?? DEFAULT_SESSION_COOKIE, opts.request);
+  const { name, attrs } = cookieAttributes(opts.name ?? DEFAULT_SESSION_COOKIE, opts.request, opts.env);
   const maxAge = opts.maxAge ?? secondsUntilExp(token);
   return `${name}=${token}; ${attrs}${maxAge != null ? `; Max-Age=${Math.max(0, Math.trunc(maxAge))}` : ""}`;
 }
 
 /** A `Set-Cookie` value deleting the session cookie (same name and attributes, empty value,
  * `Max-Age=0`). Takes the request because the name differs on plain-http local dev. */
-export function clearSessionCookie(opts: { name?: string; request: Request }): string {
-  const { name, attrs } = cookieAttributes(opts.name ?? DEFAULT_SESSION_COOKIE, opts.request);
+export function clearSessionCookie(opts: { name?: string; request: Request; env?: LocalDevEnv }): string {
+  const { name, attrs } = cookieAttributes(opts.name ?? DEFAULT_SESSION_COOKIE, opts.request, opts.env);
   return `${name}=; ${attrs}; Max-Age=0`;
 }

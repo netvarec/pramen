@@ -465,9 +465,14 @@ log) for independent single-writer serialization and storage.
   here with `isLocalHost`; worker.ts re-exports both), so an app's pages never accept what the
   Worker refuses. `sessionCookie(token, { request, name?, maxAge? })` /
   `clearSessionCookie({ request, name? })`: `__Host-pramen`, HttpOnly, Secure, Path=/,
-  SameSite=Lax, Max-Age = the token's remaining life; plain http to a loopback/private host drops
-  `Secure` AND the `__Host-` prefix (`sessionCookieName` resolves it for set, clear and read
-  alike), any other plain-http host keeps both (no session rather than a cleartext one).
+  SameSite=Lax, Max-Age = the token's remaining life; plain http to a LOCAL host (loopback;
+  private-network only under `PRAMEN_DEV_ALLOW_LAN=true`, exactly as `misconfiguration` judges
+  it, so the helpers take an optional `env`) drops `Secure` AND the `__Host-` prefix
+  (`sessionCookieName` resolves it for set, clear and read alike), any other plain-http host keeps
+  both (no session rather than a cleartext one). `isWebSocketUpgrade` (case-insensitive) is the
+  one upgrade test for the Worker and `authenticateRequest`. JWKS strategies are cached in a Map
+  keyed by `jwksCacheKey` (URL + aud/iss/requireExp). Embedding apps should catch the
+  misconfiguration throw and answer a generic 500 (the message names the host).
   Refreshing a cookie session: NOT `callPrivileged` (its identity has no `iat`, which
   `refreshSession` refuses), but the Worker's own `fetch` in-process with the token as Bearer on
   the incoming request's origin (docs: auth-and-tenancy).
