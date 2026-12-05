@@ -16,6 +16,18 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **`authenticateRequest` and session cookie helpers (`@pramen/server/worker`).** An app sharing
+  the Worker (an SSR site guarding its pages and images by cookie) can authenticate a request
+  exactly as `/rpc` does: `authenticateRequest(request, env, { cookie?, sameOriginOnly? })` →
+  `{ identity, rejected, revoked, via, reason? }`, with the env-selected strategy (HS256/JWKS,
+  aud/iss/requireExp), system-role stripping and the denylist/not-before check. A cookie on an
+  unsafe method or a WebSocket upgrade must be same-origin (`reason: "cross_origin"` otherwise).
+  It throws where the Worker refuses to serve. `sessionCookie(token, { request })` /
+  `clearSessionCookie({ request })` build `__Host-pramen` (HttpOnly, Secure, Path=/,
+  SameSite=Lax, Max-Age from the token's `exp`), without `Secure` and the prefix on plain-http
+  local dev. `makeWorker` now authenticates through the same function, so the two cannot drift.
+  Docs: refreshing a cookie session goes through the Worker's fetch in-process, since
+  `callPrivileged`'s identity cannot `refreshSession`.
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**

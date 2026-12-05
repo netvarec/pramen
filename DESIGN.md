@@ -203,6 +203,11 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       header is stripped unless a token verified, so a validly-signed JWT is the only path to an
       identity (`auth.ts`). Next: RS256/EdDSA + JWKS (asymmetric, key rotation), a localized change
       to verifyJwt.
+- [x] One request authentication (`authenticateRequest`, `request-auth.ts`): the Worker and an app
+      embedding it (SSR pages/images guarded by a session cookie) share the strategy selection,
+      `toIdentity` (system roles stripped) and the revocation check, so they cannot drift. A cookie
+      is opt-in, CSRF-checked (same-origin on unsafe methods and WS upgrades) and set/cleared by
+      `sessionCookie`/`clearSessionCookie` (`__Host-`, HttpOnly, Secure, SameSite=Lax).
 - [x] Reactivity: live queries over Hibernatable WebSockets on the DO. Subscriptions
       declare a table-level read-set (tracked in `runtime/db.ts`); a committed
       mutation re-runs only the subscriptions whose read-set intersects its writes.

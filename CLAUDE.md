@@ -452,6 +452,25 @@ log) for independent single-writer serialization and storage.
   accepts tokens the same IdP minted for other clients or directories, roles claim included.
   `JwksStrategy`/`VerifyOptions` stay opt-in at the class level because OIDC verifies ID tokens
   with its own aud/iss; the requirement lives in the Worker.
+- **`authenticateRequest(request, env, { cookie?, sameOriginOnly? })`** (`request-auth.ts`, exported
+  from `@pramen/server/worker`) is THE request authentication: `makeWorker` calls it, and an app
+  sharing the Worker (an SSR site guarding pages/images by cookie) calls it too, so the two cannot
+  drift on strategy (HS256/JWKS + aud/iss/requireExp, `strategyFor`), `toIdentity` (system roles
+  stripped, via `verifySession` in auth.ts) or revocation (`isIdentityRevoked`). Returns
+  `{ identity, rejected, revoked, via, reason? }`; `identity` is null whenever a flag is set.
+  Bearer wins over the cookie; a bad bearer is never retried as the cookie. A COOKIE on an unsafe
+  method or a WS upgrade (every method under `sameOriginOnly`) needs `Sec-Fetch-Site: same-origin`
+  or a matching `Origin` (upgrade: `Origin` only), else `reason: "cross_origin"` (403, do NOT clear
+  the cookie: that would be a cross-site logout). It THROWS under `misconfiguration` (which moved
+  here with `isLocalHost`; worker.ts re-exports both), so an app's pages never accept what the
+  Worker refuses. `sessionCookie(token, { request, name?, maxAge? })` /
+  `clearSessionCookie({ request, name? })`: `__Host-pramen`, HttpOnly, Secure, Path=/,
+  SameSite=Lax, Max-Age = the token's remaining life; plain http to a loopback/private host drops
+  `Secure` AND the `__Host-` prefix (`sessionCookieName` resolves it for set, clear and read
+  alike), any other plain-http host keeps both (no session rather than a cleartext one).
+  Refreshing a cookie session: NOT `callPrivileged` (its identity has no `iat`, which
+  `refreshSession` refuses), but the Worker's own `fetch` in-process with the token as Bearer on
+  the incoming request's origin (docs: auth-and-tenancy).
 - Password reset + email verification (`@pramen/auth`, opt-in): two one-time-email-token
   flows built on the magic-link machinery: mint a random token, store only its SHA-256
   **hash** + expiry in the shared `emailTokenSchema` table (`auth_email_tokens`, discriminated

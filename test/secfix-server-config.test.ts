@@ -8,12 +8,17 @@
 //  - JWKS_URL without AUTH_AUDIENCE + AUTH_ISSUER: a token the same IdP minted for any other
 //    client or directory authenticated, roles claim included. Refused the same way.
 //
-// Plus the not-before KV helpers and callPrivileged's identity on the DO path.
+// Plus the not-before KV helpers, callPrivileged's identity on the DO path, and
+// `authenticateRequest` + the session cookie helpers (the Worker's verification for an app
+// embedding pramen), including how such an app refreshes a cookie session.
 
 import { describe, expect, test } from "bun:test";
 import { isLocalHost, makeWorker, misconfiguration, callPrivileged, type Env } from "../packages/server/src/worker";
 import { DEV_FILES_SECRET, DEV_SECRET, signDevToken } from "../packages/server/src/runtime/dev-token";
 import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession } from "../packages/server/src/runtime/kv";
+import { authenticateRequest, clearSessionCookie, DEFAULT_SESSION_COOKIE, sessionCookie, sessionCookieName } from "../packages/server/src/request-auth";
+import { authHandlers } from "../packages/auth/src/index";
+import { claims, harness, SECRET as AUTH_TEST_SECRET } from "./secfix-auth-harness";
 
 function makeKv() {
   const m = new Map<string, string>();
@@ -229,5 +234,188 @@ describe("callPrivileged identity on the DO path", () => {
     expect(await identityOf({ name: "x" })).toEqual({ roles: ["admin"] });
     expect(await identityOf({ name: "x", roles: [] })).toEqual({ roles: [] });
     expect(await identityOf({ name: "x", roles: ["__sys"], userId: "ada" })).toEqual({ roles: ["__sys"], userId: "ada" });
+  });
+});
+
+// --- authenticateRequest: the Worker's verification for an embedding app ----------------
+//
+// An app sharing the Worker (an SSR site guarding pages by cookie) must authenticate exactly
+// as /rpc does. Copying the logic risked dropping the system-role stripping or revocation, so
+// both go through one function, and these pin that the two agree.
+
+describe("authenticateRequest", () => {
+  const SECRET = "a-real-production-secret-value";
+  const ORIGIN = "https://app.example.com";
+  const sign = (p: Record<string, unknown>) => signDevToken(p, SECRET);
+  const envWith = (kv = makeKv()) => ({ AUTH_SECRET: SECRET, KV: kv }) as unknown as Env;
+  const cookieReq = (token: string, init: { method?: string; headers?: Record<string, string>; url?: string } = {}) =>
+    new Request(init.url ?? `${ORIGIN}/members`, { method: init.method ?? "GET", headers: { cookie: `theme=dark; __Host-pramen=${token}`, ...init.headers } });
+
+  test("a cookie yields the identity the Worker forwards to the DO for the same token as bearer", async () => {
+    const token = await sign({ sub: "ada", roles: ["editor", "__oidc_system"], tenants: ["acme"], tier: "gold" });
+    const { PRAMEN, seen } = fakeDo();
+    await makeWorker(app).fetch(new Request(`${ORIGIN}/rpc/x`, { method: "POST", body: "{}", headers: { authorization: `Bearer ${token}` } }), { KV: makeKv(), PRAMEN, FILES: {}, AUTH_SECRET: SECRET } as never, ectx);
+    const forwarded = JSON.parse(seen[0]!.headers.get("x-pramen-identity")!);
+    const r = await authenticateRequest(cookieReq(token), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(r).toEqual({ identity: forwarded, rejected: false, revoked: false, via: "cookie" });
+    // toIdentity ran: the system role is gone, custom claims and iat/exp are carried.
+    expect(r.identity?.roles).toEqual(["editor"]);
+    expect(r.identity).toMatchObject({ userId: "ada", tier: "gold", tenants: ["acme"] });
+    expect(typeof r.identity?.iat).toBe("number");
+  });
+
+  test("no credential is anonymous; the cookie is read only when named", async () => {
+    const token = await sign({ sub: "ada" });
+    expect(await authenticateRequest(new Request(`${ORIGIN}/`), envWith(), { cookie: DEFAULT_SESSION_COOKIE })).toEqual({ identity: null, rejected: false, revoked: false, via: null });
+    expect((await authenticateRequest(cookieReq(token), envWith())).via).toBeNull();
+  });
+
+  test("denylist and not-before revoke a cookie session, and identity is then null", async () => {
+    const kv = makeKv();
+    const now = Math.floor(Date.now() / 1000);
+    await denySession(new Kv(kv as never), "bob", 3600);
+    await setSessionNotBefore(new Kv(kv as never), "ada", now, 3600);
+    const denied = await authenticateRequest(cookieReq(await sign({ sub: "bob" })), envWith(kv), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(denied).toEqual({ identity: null, rejected: false, revoked: true, via: "cookie" });
+    const stale = await authenticateRequest(cookieReq(await sign({ sub: "ada", iat: now - 10 })), envWith(kv), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(stale).toEqual({ identity: null, rejected: false, revoked: true, via: "cookie" });
+    const fresh = await authenticateRequest(cookieReq(await sign({ sub: "ada", iat: now })), envWith(kv), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(fresh.identity?.userId).toBe("ada");
+  });
+
+  test("a forged or expired cookie is rejected as invalid, never anonymous", async () => {
+    const forged = await signDevToken({ sub: "ada", roles: ["admin"] }, "some-other-secret-entirely");
+    const expired = await sign({ sub: "ada", exp: Math.floor(Date.now() / 1000) - 5 });
+    for (const t of [forged, expired, "not-a-jwt"]) {
+      expect(await authenticateRequest(cookieReq(t), envWith(), { cookie: DEFAULT_SESSION_COOKIE })).toEqual({ identity: null, rejected: true, revoked: false, via: "cookie", reason: "invalid" });
+    }
+  });
+
+  test("CSRF: a cookie on an unsafe method must be same-origin", async () => {
+    const token = await sign({ sub: "ada" });
+    const auth = (headers: Record<string, string>, method = "POST") => authenticateRequest(cookieReq(token, { method, headers }), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    const crossOrigin = { identity: null, rejected: true, revoked: false, via: "cookie", reason: "cross_origin" };
+    expect(await auth({ origin: "https://evil.example" })).toEqual(crossOrigin);
+    expect(await auth({ "sec-fetch-site": "cross-site" })).toEqual(crossOrigin);
+    expect(await auth({ "sec-fetch-site": "same-site", origin: "https://sub.example.com" })).toEqual(crossOrigin);
+    expect(await auth({})).toEqual(crossOrigin); // no evidence at all is not same-origin
+    expect(await auth({ origin: "https://evil.example" }, "DELETE")).toEqual(crossOrigin);
+    expect((await auth({ origin: ORIGIN })).identity?.userId).toBe("ada");
+    expect((await auth({ "sec-fetch-site": "same-origin" })).identity?.userId).toBe("ada");
+    // A safe method is a navigation: a link from another site arrives signed in (SameSite=Lax)…
+    expect((await auth({ "sec-fetch-site": "cross-site" }, "GET")).identity?.userId).toBe("ada");
+    // …unless the caller asks for same-origin on every method.
+    expect(await authenticateRequest(cookieReq(token, { headers: { "sec-fetch-site": "cross-site" } }), envWith(), { cookie: DEFAULT_SESSION_COOKIE, sameOriginOnly: true })).toEqual(crossOrigin);
+    // A WebSocket upgrade is a GET, but needs an Origin equal to the request's.
+    const ws = (origin?: string) => cookieReq(token, { headers: { upgrade: "websocket", ...(origin ? { origin } : {}) } });
+    expect(await authenticateRequest(ws("https://evil.example"), envWith(), { cookie: DEFAULT_SESSION_COOKIE })).toEqual(crossOrigin);
+    expect(await authenticateRequest(ws(), envWith(), { cookie: DEFAULT_SESSION_COOKIE })).toEqual(crossOrigin);
+    expect((await authenticateRequest(ws(ORIGIN), envWith(), { cookie: DEFAULT_SESSION_COOKIE })).identity?.userId).toBe("ada");
+  });
+
+  test("the bearer header wins over the cookie, and a bad bearer is not retried as the cookie", async () => {
+    const ada = await sign({ sub: "ada" });
+    const bob = await sign({ sub: "bob" });
+    const both = await authenticateRequest(cookieReq(ada, { headers: { authorization: `Bearer ${bob}` } }), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(both).toMatchObject({ via: "bearer", identity: { userId: "bob" } });
+    const bad = await authenticateRequest(cookieReq(ada, { headers: { authorization: "Bearer garbage" } }), envWith(), { cookie: DEFAULT_SESSION_COOKIE });
+    expect(bad).toEqual({ identity: null, rejected: true, revoked: false, via: "bearer", reason: "invalid" });
+    // A bearer is not ambient, so it needs no origin check.
+    const post = await authenticateRequest(new Request(`${ORIGIN}/x`, { method: "POST", headers: { authorization: `Bearer ${bob}`, origin: "https://elsewhere.example" } }), envWith());
+    expect(post.identity?.userId).toBe("bob");
+  });
+
+  test("the strategy follows env exactly like the Worker: AUTH_ISSUER / AUTH_REQUIRE_EXP apply", async () => {
+    const noExp = await signDevToken({ sub: "ada", exp: undefined }, SECRET);
+    const env = { ...envWith(), AUTH_REQUIRE_EXP: "true" } as Env;
+    expect((await authenticateRequest(cookieReq(noExp), env, { cookie: DEFAULT_SESSION_COOKIE })).reason).toBe("invalid");
+    const wrongIss = await sign({ sub: "ada", iss: "someone-else" });
+    expect((await authenticateRequest(cookieReq(wrongIss), { ...envWith(), AUTH_ISSUER: "me" } as Env, { cookie: DEFAULT_SESSION_COOKIE })).reason).toBe("invalid");
+  });
+
+  test("refuses to authenticate where the Worker refuses to serve", async () => {
+    const forged = await signDevToken({ sub: "attacker", roles: ["admin"] }, DEV_SECRET);
+    const env = { AUTH_SECRET: DEV_SECRET, KV: makeKv() } as unknown as Env;
+    await expect(authenticateRequest(cookieReq(forged), env, { cookie: DEFAULT_SESSION_COOKIE })).rejects.toThrow("refusing to authenticate");
+    await expect(authenticateRequest(new Request(`${ORIGIN}/`), { ...envWith(), JWKS_URL: "https://idp/jwks" } as Env)).rejects.toThrow("AUTH_AUDIENCE");
+    // Local dev with the dev secret is fine (the plain-http cookie has no __Host- prefix).
+    const local = await authenticateRequest(
+      new Request("http://localhost:4321/", { headers: { cookie: `pramen=${await signDevToken({ sub: "ada" }, DEV_SECRET)}` } }),
+      env,
+      { cookie: DEFAULT_SESSION_COOKIE },
+    );
+    expect(local.identity?.userId).toBe("ada");
+  });
+});
+
+describe("session cookie helpers", () => {
+  const https = new Request("https://app.example.com/login", { method: "POST" });
+  const local = new Request("http://localhost:4321/login", { method: "POST" });
+  const lan = new Request("http://192.168.1.20:4321/login", { method: "POST" });
+  const plainProd = new Request("http://app.example.com/login", { method: "POST" });
+  const jwt = (exp?: number) => `${btoa('{"alg":"HS256"}')}.${btoa(JSON.stringify({ sub: "ada", ...(exp ? { exp } : {}) })).replace(/=+$/, "")}.sig`;
+
+  test("HttpOnly, Secure, Path=/, SameSite=Lax under __Host-, Max-Age from the token's exp", () => {
+    const exp = Math.floor(Date.now() / 1000) + 900;
+    const c = sessionCookie(jwt(exp), { request: https });
+    expect(c).toMatch(/^__Host-pramen=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Secure; Max-Age=(899|900)$/);
+    expect(sessionCookie(jwt(exp), { request: https, maxAge: 60, name: "__Host-site" })).toBe(`__Host-site=${jwt(exp)}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=60`);
+    expect(sessionCookie(jwt(), { request: https })).not.toContain("Max-Age"); // no exp: browser session
+    expect(clearSessionCookie({ request: https })).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+  });
+
+  test("plain-http local dev drops Secure and __Host-; a plain-http public host keeps both", () => {
+    for (const req of [local, lan]) {
+      expect(sessionCookie(jwt(), { request: req })).toBe(`pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax`);
+      expect(clearSessionCookie({ request: req })).toBe("pramen=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+      expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req)).toBe("pramen");
+    }
+    expect(sessionCookie(jwt(), { request: plainProd })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+  });
+
+  test("refuses a value or name that would inject attributes", () => {
+    expect(() => sessionCookie("a.b.c; Domain=evil.example", { request: https })).toThrow();
+    expect(() => sessionCookie(jwt(), { request: https, name: "x; Path=/admin" })).toThrow();
+    expect(() => clearSessionCookie({ request: https, name: "bad name" })).toThrow();
+  });
+});
+
+// --- refreshing a cookie session from an embedding app --------------------------------------
+//
+// `callPrivileged` presents a synthetic identity with no `iat`, so `refreshSession` (which
+// refuses a token that cannot prove it postdates the last credential change) can never succeed
+// through it. The documented way is the Worker's own fetch, in-process, with the cookie's token
+// as a Bearer: the request runs exactly the /rpc path, with the user's real identity.
+
+describe("refreshing a cookie session from an embedding app", () => {
+  test("callPrivileged's identity cannot refresh; the verified identity can", async () => {
+    const h = await harness();
+    await h.run(authHandlers.signup, h.ctx(), { username: "ada", password: "correct horse", email: "ada@acme.test" });
+    await h.driver.exec("UPDATE auth_users SET createdAt = ? WHERE username = 'ada'", [Date.now() - 60_000]);
+    const { token } = await h.run<{ token: string }>(authHandlers.login, h.ctx(), { username: "ada", password: "correct horse" });
+
+    // What callPrivileged({ name: "refreshSession", userId: "ada", roles: [] }) presents.
+    await expect(h.run(authHandlers.refreshSession, h.ctx({ roles: [], userId: "ada", iat: undefined }))).rejects.toThrow("session is no longer valid");
+
+    const env = { AUTH_SECRET: AUTH_TEST_SECRET, KV: makeKv() } as unknown as Env;
+    const { identity } = await authenticateRequest(new Request("https://app.example.com/", { headers: { cookie: `__Host-pramen=${token}` } }), env, { cookie: DEFAULT_SESSION_COOKIE });
+    const refreshed = await h.run<{ token: string }>(authHandlers.refreshSession, h.ctx(identity as never));
+    expect(claims(refreshed.token).sub).toBe("ada");
+  });
+
+  test("the Worker's fetch, called in-process with the cookie's token as Bearer, forwards the real identity", async () => {
+    const token = await signDevToken({ sub: "ada", roles: ["member"] }, "a-real-production-secret-value");
+    const { PRAMEN, seen } = fakeDo();
+    const incoming = new Request("https://app.example.com/account", { headers: { cookie: `__Host-pramen=${token}` } });
+    // Same origin as the incoming request: a made-up host would trip the deployment guard.
+    const res = await makeWorker(app).fetch(
+      new Request(new URL("/rpc/refreshSession", incoming.url), { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" }),
+      { KV: makeKv(), PRAMEN, FILES: {}, AUTH_SECRET: "a-real-production-secret-value" } as never,
+      ectx,
+    );
+    expect(res.status).toBe(200);
+    const identity = JSON.parse(seen[0]!.headers.get("x-pramen-identity")!);
+    expect(identity).toMatchObject({ userId: "ada", roles: ["member"] });
+    expect(typeof identity.iat).toBe("number");
   });
 });

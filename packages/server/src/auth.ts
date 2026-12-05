@@ -292,8 +292,16 @@ function toIdentity(claims: JsonObject): Identity {
 export async function authenticate(request: Request, strategy: VerifyStrategy): Promise<{ identity: Identity | null; rejected: boolean }> {
   const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token) return { identity: null, rejected: false };
+  const identity = await verifySession(token, strategy);
+  return identity ? { identity, rejected: false } : { identity: null, rejected: true };
+}
+
+/** Verify a session token, however it was carried (bearer header, cookie), and map its claims
+ * to an Identity (system roles stripped), or null when it does not verify. The one place a
+ * token becomes an identity, so every transport gets the same `toIdentity`. */
+export async function verifySession(token: string, strategy: VerifyStrategy): Promise<Identity | null> {
   const claims = await strategy.verify(token);
-  return claims ? { identity: toIdentity(claims), rejected: false } : { identity: null, rejected: true };
+  return claims ? toIdentity(claims) : null;
 }
 
 /** {@link authenticate} without the distinction: null for anonymous AND for a token that did

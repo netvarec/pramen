@@ -9,3 +9,16 @@
 export { createPramen, type PramenApp, type PublicRoute, type RouteContext, type Env, type DoEnv } from "./pramen";
 export { makeWorker, callPrivileged, type PrivilegedCallOpts } from "./worker";
 export { pramenDO, PramenDOBase } from "./durable-object";
+// Request authentication for an app sharing the Worker (an SSR site guarding its pages by
+// cookie): the exact verification /rpc and /live use, plus the session cookie helpers.
+export {
+  authenticateRequest,
+  isSameOrigin,
+  sessionCookie,
+  clearSessionCookie,
+  sessionCookieName,
+  DEFAULT_SESSION_COOKIE,
+  type AuthenticateRequestOptions,
+  type RequestAuth,
+  type SessionCookieOptions,
+} from "./request-auth";
