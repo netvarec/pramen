@@ -361,8 +361,10 @@ const schema = defineSchema({ ...authSchema, ...magicLinkSchema /* … */ });
 const handlers = { ...authHandlers, ...magic /* … */ };
 ```
 
-- **`requestMagicLink({ email })`** → always `{ ok: true }` (no enumeration); mints a
-  token, persists its hash, and calls `sendEmail`. One address gets at most one link per
+- **`requestMagicLink({ email })`** → always `{ ok: true }` (no enumeration); records the
+  request, and a task after commit mints the token, persists its hash and calls `sendEmail`.
+  A deactivated (or deleted) account is sent nothing, and the task checks again right before
+  it mints, so an account deactivated in between gets nothing either. One address gets at most one link per
   `resendCooldownSeconds` (default 60) while the earlier link is unredeemed; a request inside
   the window still answers `{ ok: true }` and sends nothing. `createPasswordReset` and
   `createEmailVerification` take the same option. It stops one caller mail-bombing one inbox
@@ -374,6 +376,33 @@ const handlers = { ...authHandlers, ...magic /* … */ };
   when no other row holds it.
 - **`refreshSession()`**: the same handler `authHandlers` exposes, at this factory's
   configured TTL. Passwordless users renew without a new email round-trip.
+- **`inviteUser({ email, roles? })`** (admin only) creates a passwordless account with those
+  roles and sends it a link. Re-inviting an existing account resends the link and leaves its
+  roles alone; a deactivated or deleted account is refused (400).
+
+**Invite-only: `signup: false`.** By default a magic link signs up whoever owns the address:
+`loginWithMagicLink` creates the account. For a closed app (a family site, an internal tool)
+pass `createMagicLinkAuth({ sendEmail, signup: false })`. Then `requestMagicLink` records and
+sends nothing unless an **active** account already exists under that address, and
+`loginWithMagicLink` never creates one: a link whose account is gone gets the same
+`invalid or expired link` 401 as a bad token. Accounts come from `inviteUser` (or your own
+handler). The response is the same `{ ok: true }` either way and the email goes out from a
+task, so the answer does not say which addresses have accounts.
+
+**Timing, in both modes.** The answer is the same, but the work behind it is not: a request
+that will send a link writes a pending row and enqueues a task, and one that will not stops
+after a single lookup. So response time can hint which kind an address is: under
+`signup: false`, whether it has an active account; under the default, whether its account was
+deactivated or deleted. The gap is a few database statements (on D1, a few round trips), the
+same one `requestPasswordReset` has always had, and the resend cooldown makes it a little
+noisier. pramen does not pad it with dummy writes. If it matters for your app, put a rate limit
+on these anonymous handlers at the edge, which also bounds how many addresses one caller can
+probe.
+
+`defaultRoles: []` alone already gives an unknown address no access. What `signup: false`
+adds: the app no longer mails arbitrary addresses from its domain on anyone's request, no
+empty account rows pile up, and "only invited people get in" is stated in the config instead
+of following from an empty role list.
 
 Magic-link users are keyed by their **`username`** (their email address *is* their
 username), so login never resolves identity by the mutable `email` column. Declare the
