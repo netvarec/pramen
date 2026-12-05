@@ -283,6 +283,15 @@ describe("authenticateRequest", () => {
     expect(fresh.identity?.userId).toBe("ada");
   });
 
+  test("without a KV binding a verified token throws a clear error; anonymous needs no KV", async () => {
+    const noKv = { AUTH_SECRET: SECRET } as unknown as Env;
+    expect((await authenticateRequest(new Request(`${ORIGIN}/`), noKv, { cookie: DEFAULT_SESSION_COOKIE })).via).toBeNull();
+    // An unverifiable token is decided before revocation, so it needs no KV either.
+    expect((await authenticateRequest(cookieReq("not-a-jwt"), noKv, { cookie: DEFAULT_SESSION_COOKIE })).reason).toBe("invalid");
+    const token = await sign({ sub: "ada" });
+    await expect(authenticateRequest(cookieReq(token), noKv, { cookie: DEFAULT_SESSION_COOKIE })).rejects.toThrow(/KV binding/);
+  });
+
   test("a forged or expired cookie is rejected as invalid, never anonymous", async () => {
     const forged = await signDevToken({ sub: "ada", roles: ["admin"] }, "some-other-secret-entirely");
     const expired = await sign({ sub: "ada", exp: Math.floor(Date.now() / 1000) - 5 });
@@ -411,37 +420,48 @@ describe("session cookie helpers", () => {
 
   test("HttpOnly, Secure, Path=/, SameSite=Lax under __Host-, Max-Age from the token's exp", () => {
     const exp = Math.floor(Date.now() / 1000) + 900;
-    const c = sessionCookie(jwt(exp), { request: https });
+    const c = sessionCookie(jwt(exp), { request: https, env: {} });
     expect(c).toMatch(/^__Host-pramen=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Secure; Max-Age=(899|900)$/);
-    expect(sessionCookie(jwt(exp), { request: https, maxAge: 60, name: "__Host-site" })).toBe(`__Host-site=${jwt(exp)}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=60`);
-    expect(sessionCookie(jwt(), { request: https })).not.toContain("Max-Age"); // no exp: browser session
-    expect(clearSessionCookie({ request: https })).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+    expect(sessionCookie(jwt(exp), { request: https, env: {}, maxAge: 60, name: "__Host-site" })).toBe(`__Host-site=${jwt(exp)}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=60`);
+    expect(sessionCookie(jwt(), { request: https, env: {} })).not.toContain("Max-Age"); // no exp: browser session
+    expect(clearSessionCookie({ request: https, env: {} })).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
   });
 
   test("plain-http local dev drops Secure and __Host-; a plain-http public host keeps both", () => {
     const lanDev = { PRAMEN_DEV_ALLOW_LAN: "true" };
-    for (const [req, env] of [[local, undefined], [lan, lanDev]] as const) {
+    for (const [req, env] of [[local, {}], [lan, lanDev]] as const) {
       expect(sessionCookie(jwt(), { request: req, env })).toBe(`pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax`);
       expect(clearSessionCookie({ request: req, env })).toBe("pramen=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
       expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, env)).toBe("pramen");
     }
-    expect(sessionCookie(jwt(), { request: plainProd })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+    expect(sessionCookie(jwt(), { request: plainProd, env: {} })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
   });
 
   test("a private-network host is local only under PRAMEN_DEV_ALLOW_LAN, like the deployment guard", () => {
     // A proxy forwarding to http://10.x or *.local must not downgrade a production cookie.
     for (const url of ["http://192.168.1.20:4321/", "http://10.0.0.5/", "http://box.local/"]) {
       const req = new Request(url);
-      expect(sessionCookie(jwt(), { request: req })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+      expect(sessionCookie(jwt(), { request: req, env: {} })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
       expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, { PRAMEN_DEV_ALLOW_LAN: "false" })).toBe("__Host-pramen");
       expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, { PRAMEN_DEV_ALLOW_LAN: "true" })).toBe("pramen");
     }
   });
 
   test("refuses a value or name that would inject attributes", () => {
-    expect(() => sessionCookie("a.b.c; Domain=evil.example", { request: https })).toThrow();
-    expect(() => sessionCookie(jwt(), { request: https, name: "x; Path=/admin" })).toThrow();
-    expect(() => clearSessionCookie({ request: https, name: "bad name" })).toThrow();
+    expect(() => sessionCookie("a.b.c; Domain=evil.example", { request: https, env: {} })).toThrow();
+    expect(() => sessionCookie(jwt(), { request: https, env: {}, name: "x; Path=/admin" })).toThrow();
+    expect(() => clearSessionCookie({ request: https, env: {}, name: "bad name" })).toThrow();
+  });
+
+  test("refuses a value that is not a signed JWT, and a non-finite maxAge", () => {
+    for (const bad of ["opaque", "a.b", "a.b.", "a..c", "a.b.c.d"]) {
+      expect(() => sessionCookie(bad, { request: https, env: {} })).toThrow(/JWT/);
+    }
+    // `Number(env.UNSET)` is NaN: printed as `Max-Age=NaN`, which browsers ignore.
+    for (const maxAge of [NaN, Infinity, -Infinity]) {
+      expect(() => sessionCookie(jwt(), { request: https, env: {}, maxAge })).toThrow(/maxAge/);
+    }
+    expect(sessionCookie(jwt(), { request: https, env: {}, maxAge: -5 })).toEndWith("; Max-Age=0");
   });
 });
 

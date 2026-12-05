@@ -423,7 +423,7 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       account so a refresh can't launder a revoked session. **KV denylist** for hard revocation:
       `setUserActive(false)`/`deleteUser` write `authDenied:<username>` (self-expiring at the session TTL,
       lifted on reactivation since the key is username-scoped), checked in the Worker right after
-      `resolveIdentity` (before the DO *and* D1 paths) and failed CLOSED (401, not a downgrade to
+      the token verifies (`authenticateRequest`, before the DO *and* D1 paths) and failed CLOSED (401, not a downgrade to
       anonymous), so it covers HTTP and the WS upgrade. `denySession`/`allowSession`/`isSessionDenied` are
       exported from `@pramen/server` for app-driven revocation. A live **WebSocket re-checks the token's
       `exp` per message** (identity is fixed at upgrade, so a hibernating socket would otherwise outlive its

@@ -333,7 +333,7 @@ log) for independent single-writer serialization and storage.
   (bounded revocation lag) and picks up a role GRANT immediately (no re-login); and a **KV
   denylist** for HARD revocation: `setUserActive(false)`/`deleteUser` write `authDenied:<username>`
   (self-expiring at the session TTL, lifted on reactivation), which the core Worker checks right
-  after `resolveIdentity` and fails a revoked token CLOSED (401, not a downgrade to anonymous),
+  after the token verifies (`authenticateRequest`) and fails a revoked token CLOSED (401, not a downgrade to anonymous),
   covering HTTP + the WS upgrade. Helpers `denySession`/`allowSession`/`isSessionDenied` are
   exported from `@pramen/server` for app-driven revocation. A NOT-BEFORE instant is the narrower
   cut for a password reset / sign-out-everywhere: `setSessionNotBefore(kv, username, atSeconds,
@@ -463,19 +463,28 @@ log) for independent single-writer serialization and storage.
   or a matching `Origin` (upgrade: `Origin` only), else `reason: "cross_origin"` (403, do NOT clear
   the cookie: that would be a cross-site logout). It THROWS under `misconfiguration` (which moved
   here with `isLocalHost`; worker.ts re-exports both), so an app's pages never accept what the
-  Worker refuses. `sessionCookie(token, { request, name?, maxAge? })` /
-  `clearSessionCookie({ request, name? })`: `__Host-pramen`, HttpOnly, Secure, Path=/,
+  Worker refuses. `sessionCookie(token, { request, env, name?, maxAge? })` /
+  `clearSessionCookie({ request, env, name? })`: `__Host-pramen`, HttpOnly, Secure, Path=/,
   SameSite=Lax, Max-Age = the token's remaining life; plain http to a LOCAL host (loopback;
   private-network only under `PRAMEN_DEV_ALLOW_LAN=true`, exactly as `misconfiguration` judges
-  it, so the helpers take an optional `env`) drops `Secure` AND the `__Host-` prefix
+  it, so the helpers REQUIRE `env`: optional, a setter that left it out named the cookie
+  differently from the reader on a LAN dev host) drops `Secure` AND the `__Host-` prefix
   (`sessionCookieName` resolves it for set, clear and read alike), any other plain-http host keeps
   both (no session rather than a cleartext one). `isWebSocketUpgrade` (case-insensitive) is the
   one upgrade test for the Worker and `authenticateRequest`. JWKS strategies are cached in a Map
-  keyed by `jwksCacheKey` (URL + aud/iss/requireExp). Embedding apps should catch the
+  keyed by `jwksCacheKey` (URL + aud/iss/requireExp), so one strategy and its in-flight key fetch
+  are shared isolate-wide: a waiter trusts someone else's fetch only for `JWKS_FETCH_STALE_MS`
+  (10 s, on its own timer) and then fetches itself (#51: a canceled invocation's fetch never
+  settles). The DO's upgrade test is `isWebSocketUpgrade` too. A verified token with no `KV`
+  binding throws (revocation can't be checked); anonymous traffic needs none. A cookie is read
+  first-occurrence-wins, safe only for a `__Host-` name (cookie tossing). Clear the cookie on
+  `invalid`/`revoked` only when `via === "cookie"`. Embedding apps should catch the
   misconfiguration throw and answer a generic 500 (the message names the host).
   Refreshing a cookie session: NOT `callPrivileged` (its identity has no `iat`, which
   `refreshSession` refuses), but the Worker's own `fetch` in-process with the token as Bearer on
-  the incoming request's origin (docs: auth-and-tenancy).
+  the incoming request's origin, naming the tenant (`X-Pramen-Tenant`): a navigation carries none,
+  `/rpc` then routes to `main` and `refreshSession` reads `main`'s `auth_users` (401, or a
+  same-named `main` user's roles). The reissued token has no `tenants` claim (docs: auth-and-tenancy).
 - Password reset + email verification (`@pramen/auth`, opt-in): two one-time-email-token
   flows built on the magic-link machinery: mint a random token, store only its SHA-256
   **hash** + expiry in the shared `emailTokenSchema` table (`auth_email_tokens`, discriminated

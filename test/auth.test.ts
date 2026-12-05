@@ -143,6 +143,40 @@ describe("JwksStrategy (RS256)", () => {
     expect(fetches()).toBe(2); // initial fetch + forced refetch on the kid miss
   });
 
+  // #51's rule for a per-isolate memo of I/O: a key fetch started by a request whose invocation
+  // is canceled never settles. Another caller must not wait on it past the stale window.
+  test("a key fetch that never settles wedges later verifies only for the stale window", async () => {
+    const pair = (await crypto.subtle.generateKey(RSA, true, ["sign", "verify"])) as CryptoKeyPair;
+    const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+    const jwks = { keys: [{ ...jwk, kid: "key-1", use: "sig", alg: "RS256" }] };
+    realFetch = globalThis.fetch;
+    let fetches = 0;
+    globalThis.fetch = (async () => {
+      if (fetches++ === 0) return new Promise<Response>(() => {}); // the orphaned fetch
+      return new Response(JSON.stringify(jwks), { status: 200 });
+    }) as typeof fetch;
+    const strat = new JwksStrategy("https://issuer/jwks", undefined, {}, 50);
+    const tok = await signRs256({ sub: "alice" }, pair.privateKey, "key-1");
+    void strat.verify(tok); // the first request: its fetch hangs forever
+    const started = Date.now();
+    const claims = await strat.verify(tok);
+    expect(claims?.sub).toBe("alice");
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(fetches).toBe(2);
+    // The replacement's keys are cached: no third fetch.
+    expect((await strat.verify(tok))?.sub).toBe("alice");
+    expect(fetches).toBe(2);
+  });
+
+  test("concurrent verifies share one live key fetch", async () => {
+    const { pair, fetches } = await setup("key-1");
+    const strat = new JwksStrategy("https://issuer/jwks");
+    const tok = await signRs256({ sub: "alice" }, pair.privateKey, "key-1");
+    const all = await Promise.all([strat.verify(tok), strat.verify(tok), strat.verify(tok)]);
+    expect(all.map((c) => c?.sub)).toEqual(["alice", "alice", "alice"]);
+    expect(fetches()).toBe(1);
+  });
+
   test("rejects an HS256 token (algorithm mismatch)", async () => {
     await setup("key-1");
     const strat = new JwksStrategy("https://issuer/jwks");

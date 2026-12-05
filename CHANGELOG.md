@@ -22,12 +22,17 @@ there are no backward-compatibility guarantees yet.
   `{ identity, rejected, revoked, via, reason? }`, with the env-selected strategy (HS256/JWKS,
   aud/iss/requireExp), system-role stripping and the denylist/not-before check. A cookie on an
   unsafe method or a WebSocket upgrade must be same-origin (`reason: "cross_origin"` otherwise).
-  It throws where the Worker refuses to serve. `sessionCookie(token, { request })` /
-  `clearSessionCookie({ request })` build `__Host-pramen` (HttpOnly, Secure, Path=/,
+  It throws where the Worker refuses to serve, and when a verified token arrives without a `KV`
+  binding (revocation can't be checked). `sessionCookie(token, { request, env })` /
+  `clearSessionCookie({ request, env })` (`env` required, so the name always matches what
+  `authenticateRequest` reads under `PRAMEN_DEV_ALLOW_LAN`; a non-JWT value or a non-finite
+  `maxAge` throws) build `__Host-pramen` (HttpOnly, Secure, Path=/,
   SameSite=Lax, Max-Age from the token's `exp`), without `Secure` and the prefix on plain-http
   local dev. `makeWorker` now authenticates through the same function, so the two cannot drift.
-  Docs: refreshing a cookie session goes through the Worker's fetch in-process, since
-  `callPrivileged`'s identity cannot `refreshSession`.
+  The Durable Object detects a WebSocket upgrade with the same case-insensitive
+  `isWebSocketUpgrade`. Docs: refreshing a cookie session goes through the Worker's fetch
+  in-process (naming the tenant), since `callPrivileged`'s identity cannot `refreshSession`.
+
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**
@@ -104,6 +109,11 @@ there are no backward-compatibility guarantees yet.
 
 ### Fixed
 
+- **A JWKS key fetch can no longer wedge an isolate (`@pramen/server`).** `JwksStrategy` is
+  shared isolate-wide, and a key fetch started by a request whose client disconnected never
+  settles (#51). Other requests now wait for it at most `JWKS_FETCH_STALE_MS` (10 s) and then
+  fetch the keys themselves; before, every later JWKS verification in the isolate hung until a
+  redeploy. Covers the OIDC ID-token verifier too.
 - **A media overview follows uploads and the server's counts (`@pramen/cms-editor`).** Closing
   the `mediaUpload` slot now bumps `revision` (it only reloaded the grid), and the overview is
   remounted when `count` arrives with the capabilities, so a direct load of Media shows numbers.
@@ -151,6 +161,11 @@ there are no backward-compatibility guarantees yet.
   app reconcilers. New env flag `PRAMEN_FULL_BOOT=true` forces the full boot. The trade: the
   fingerprint does not see hand edits to data or the migration ledger; force a full boot after
   one, and after rolling back across this release and forward again.
+
+### Removed
+
+- `authenticate` and `resolveIdentity` (`packages/server/src/auth.ts`, not exported from the
+  package): superseded by `authenticateRequest` / `verifySession`.
 
 ### Added
 

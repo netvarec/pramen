@@ -616,8 +616,10 @@ import { authenticateRequest, isSameOrigin, sessionCookie, clearSessionCookie, D
 const auth = await authenticateRequest(request, env, { cookie: DEFAULT_SESSION_COOKIE });
 // auth: { identity, rejected, revoked, via: "bearer" | "cookie" | null, reason? }
 if (auth.revoked || auth.reason === "invalid") {
-  // the session is over: say so, and drop the dead cookie
-  return new Response("signed out", { status: 401, headers: { "set-cookie": clearSessionCookie({ request }) } });
+  // the session is over: say so, and drop the dead cookie, but only if the COOKIE was the
+  // credential: a bad Authorization header says nothing about a working cookie session
+  const headers = auth.via === "cookie" ? { "set-cookie": clearSessionCookie({ request, env }) } : undefined;
+  return new Response("signed out", { status: 401, headers });
 }
 if (auth.reason === "cross_origin") return new Response("forbidden", { status: 403 }); // do NOT clear
 if (!auth.identity) return redirectToSignIn();
@@ -651,18 +653,26 @@ context, so browsers send no `Sec-Fetch-Site` there; a POST still carries `Origi
 without it reads as cross-origin and is refused. That fails closed; test cookie flows on
 `localhost` or https.
 
-**Setting and clearing the cookie.** `sessionCookie(token, { request, name?, maxAge? })` returns
+**Setting and clearing the cookie.** `sessionCookie(token, { request, env, name?, maxAge? })` returns
 a `Set-Cookie` value: `HttpOnly` (no script can read it), `Secure`, `Path=/`, `SameSite=Lax`,
 named `__Host-pramen` by default (the `__Host-` prefix stops a sibling subdomain from planting or
 shadowing it). `Max-Age` defaults to the token's remaining lifetime, so the cookie never outlives
 the session. On plain http to a local host it drops `Secure` and the `__Host-` prefix, which a
 browser would refuse there. "Local" means what it means for the deployment guard: a loopback
 host, and a private-network one (`10.x`, `192.168.x`, `*.local`…) only with
-`PRAMEN_DEV_ALLOW_LAN=true`, so pass `env` (`sessionCookie(token, { request, env })`) if you use
-that. On any other host it keeps both, so plain-http production gets no session rather than one
-sent in the clear. The name therefore depends on the request: `clearSessionCookie({ request,
-env? })` and `sessionCookieName(name, request, env?)` resolve it the same way, and
-`authenticateRequest` reads it the same way.
+`PRAMEN_DEV_ALLOW_LAN=true`. That is why `env` is required: `authenticateRequest` reads the
+cookie with the env it is given, and a setter judging without it would name the cookie
+differently on a LAN dev host. On any other host it keeps both, so plain-http production gets no
+session rather than one sent in the clear. The name therefore depends on the request:
+`clearSessionCookie({ request, env })` and `sessionCookieName(name, request, env)` resolve it the
+same way, and `authenticateRequest` reads it the same way. A non-finite `maxAge` (say
+`Number(env.UNSET)`) throws rather than printing `Max-Age=NaN`, which browsers ignore.
+
+Keep a `__Host-` name if you pick your own. When a request carries two cookies of the same name,
+the first one wins, and only the `__Host-` prefix guarantees it is yours: a browser refuses a
+`__Host-` cookie with a `Domain` or a `Path` other than `/`. Under a plain name a sibling
+subdomain can set the same name with `Domain=<your parent domain>` and a longer `Path`, which the
+browser sends first, signing your user in as the attacker.
 
 The route that sets the cookie is yours (the Worker never sets one on `login`). Guard it like
 any state change, and verify the token before storing it:
@@ -673,28 +683,34 @@ if (!isSameOrigin(request)) return new Response("forbidden", { status: 403 }); /
 const { token } = await request.json();
 const auth = await authenticateRequest(new Request(request.url, { headers: { authorization: `Bearer ${token}` } }), env);
 if (!auth.identity) return new Response("invalid session", { status: 401 });
-return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(token, { request }) } });
+return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(token, { request, env }) } });
 ```
 
 **Refreshing a cookie session.** `callPrivileged` cannot do it: its synthetic identity has no
 `iat`, and `refreshSession` refuses a token that cannot prove it postdates the account's last
 credential change. Call the Worker's own fetch in-process instead, with the cookie's token as a
 Bearer, on the incoming request's origin (a made-up host would trip the dev-secret guard
-locally), and store the new token:
+locally), and store the new token. Name the tenant whose users table minted the session: a
+browser navigation carries no `X-Pramen-Tenant`, so the app has to know it. Without the header
+`/rpc` routes to `main`, and `refreshSession` looks the user up in `main`'s own `auth_users`: a
+401 when no such user exists there, or, worse, a token carrying the roles of a same-named `main`
+user. The reissued token carries `sub` and `roles` only (no `tenants` claim), so a non-admin
+whose access to a tenant came from that claim loses it at the first refresh:
 
 ```ts
 const pramen = createPramen(app); // the same instance whose PramenDO you export
+const TENANT = "acme"; // the tenant whose users table minted this session
 const res = await pramen.fetch(
   new Request(new URL("/rpc/refreshSession", request.url), {
     method: "POST",
-    headers: { authorization: `Bearer ${tokenFromCookie}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${tokenFromCookie}`, "content-type": "application/json", "x-pramen-tenant": TENANT },
     body: "{}",
   }),
   env,
   ctx,
 );
 const body = await res.json();
-if (body.ok) headers.append("set-cookie", sessionCookie(body.result.token, { request }));
+if (body.ok) headers.append("set-cookie", sessionCookie(body.result.token, { request, env }));
 ```
 
 This is an in-process call: nothing needs to route `/rpc` to pramen publicly. It runs the
