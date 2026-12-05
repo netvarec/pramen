@@ -768,7 +768,9 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
   /** Whether `email` may be sent a link: a deactivated account (a deleted one is an inactive
    * tombstone) never, a missing one only when links may sign up. Asked at request time and
    * again by the send task right before it mints, so an account deactivated or deleted in
-   * between gets nothing (the reset flow re-checks the same way). One SELECT by primary key. */
+   * between gets nothing (the reset flow re-checks the same way). One SELECT by primary key.
+   * An address that fails it skips the writes, so timing (not the answer) tells the two apart,
+   * the same gap requestPasswordReset has; documented, not padded (auth-and-tenancy.md). */
   async function mayReceiveLink(ctx: HandlerContext, email: string): Promise<boolean> {
     const rows = await ctx.db.exec(`SELECT active FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
     return rows[0] ? isActive(rows[0].active) : signup;

@@ -387,8 +387,17 @@ sends nothing unless an **active** account already exists under that address, an
 `loginWithMagicLink` never creates one: a link whose account is gone gets the same
 `invalid or expired link` 401 as a bad token. Accounts come from `inviteUser` (or your own
 handler). The response is the same `{ ok: true }` either way and the email goes out from a
-task, so the answer does not say which addresses have accounts. (A known address costs the
-request a few more database writes than an unknown one, the same as in `requestPasswordReset`.)
+task, so the answer does not say which addresses have accounts.
+
+**Timing, in both modes.** The answer is the same, but the work behind it is not: a request
+that will send a link writes a pending row and enqueues a task, and one that will not stops
+after a single lookup. So response time can hint which kind an address is: under
+`signup: false`, whether it has an active account; under the default, whether its account was
+deactivated or deleted. The gap is a few database statements (on D1, a few round trips), the
+same one `requestPasswordReset` has always had, and the resend cooldown makes it a little
+noisier. pramen does not pad it with dummy writes. If it matters for your app, put a rate limit
+on these anonymous handlers at the edge, which also bounds how many addresses one caller can
+probe.
 
 `defaultRoles: []` alone already gives an unknown address no access. What `signup: false`
 adds: the app no longer mails arbitrary addresses from its domain on anyone's request, no
