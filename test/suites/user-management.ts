@@ -136,6 +136,30 @@ export async function runUserManagement(base: string): Promise<void> {
     "um: magic-link keys on username, so a contact-email match does NOT take over the password account",
   );
 
+  // --- an invite is its own link -----------------------------------------------
+  // Before purposes, any requestMagicLink for the address deleted the pending invite, and the
+  // invite expired with the 15-minute sign-in TTL. Here the sign-in request comes after the
+  // invite: both links must go out, and redeeming the invite retires the sign-in link.
+  const invitee = "um_invitee@example.com";
+  const inv = await call("inviteUser", { email: invitee, roles: ["user"] }, admin);
+  assert(inv.body.ok && inv.body.result?.created === true, "um: admin invites a passwordless user (invite link)");
+  const reqAfterInvite = await call("requestMagicLink", { email: invitee });
+  assert(reqAfterInvite.body.ok, "um: a sign-in request for the invited address answers ok");
+  await fetch(`${base}/admin/tasks/drain`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${admin}` }, body: JSON.stringify({ tenant: "main" }) });
+  const inviteTok = (await call("__magicInbox", { email: invitee, purpose: "invite" }, admin)).body.result.token;
+  const signInTok = (await call("__magicInbox", { email: invitee }, admin)).body.result.token;
+  assert(
+    typeof inviteTok === "string" && typeof signInTok === "string" && inviteTok !== signInTok,
+    "um: the invite and the later sign-in link are both sent, as two links (a pending invite does not hold the sign-in link back)",
+  );
+  const inviteLogin = await call("loginWithMagicLink", { token: inviteTok });
+  assert(
+    inviteLogin.body.ok && inviteLogin.body.result.user.username === invitee,
+    "um: the invite still signs in after a sign-in request (the request did not wipe it)",
+  );
+  const staleSignIn = await call("loginWithMagicLink", { token: signInTok });
+  assert(staleSignIn.status === 401, "um: redeeming the invite retired the pending sign-in link (401)");
+
   // --- admin: deleteUser (delete by a non-`id` PK) ---------------------------
   const noSelfDelete = await call("deleteUser", { username: "admin" }, admin);
   assert(noSelfDelete.status === 400, "um: an admin cannot delete their own account (400)");

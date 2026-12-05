@@ -213,18 +213,23 @@ const { query, mutation } = createApp(schema);
 // @pramen/auth: passwordless magic-link login. Delivery goes through `ctx.mail`: on
 // Cloudflare that's Cloudflare Email Sending (the `EMAIL`/send_email binding, when a
 // MAIL_FROM sender is configured); local/dev captures it instead. We also stash the raw
-// token in KV so the e2e suite can complete the login without parsing the email.
+// token in KV so the e2e suite can complete the login without parsing the email. An
+// invite (`inviteUser`) is the same kind of link with its own TTL and its own wording.
 const magicLink = createMagicLinkAuth({
-  sendEmail: async (ctx, { email, token }) => {
+  inviteTtlSeconds: 7 * 24 * 3600,
+  sendEmail: async (ctx, { email, token, purpose }) => {
     const appUrl = (ctx.env.APP_URL as string) ?? "http://localhost:8787";
     const link = `${appUrl}/auth?token=${encodeURIComponent(token)}`;
+    const invite = purpose === "invite";
+    const expires = invite ? "7 days" : "15 minutes";
     await ctx.mail.send({
       to: email,
-      subject: "Your sign-in link",
-      text: `Sign in to pramen: ${link}\n\nThis link expires in 15 minutes and can be used once.`,
-      html: `<p><a href="${link}">Sign in to pramen</a></p><p>This link expires in 15 minutes and can be used once.</p>`,
+      subject: invite ? "You're invited to pramen" : "Your sign-in link",
+      text: `${invite ? "Accept your invitation" : "Sign in to pramen"}: ${link}\n\nThis link expires in ${expires} and can be used once.`,
+      html: `<p><a href="${link}">${invite ? "Accept your invitation" : "Sign in to pramen"}</a></p><p>This link expires in ${expires} and can be used once.</p>`,
     });
-    await ctx.kv.put(`magiclink:${email}`, token, { expirationTtl: 900 }); // dev-only: token for the e2e
+    // dev-only: token for the e2e, an invite under its own key so a later sign-in link does not hide it
+    await ctx.kv.put(`${invite ? "magicinvite" : "magiclink"}:${email}`, token, { expirationTtl: invite ? 7 * 24 * 3600 : 900 });
   },
 });
 
@@ -489,9 +494,12 @@ const handlers = {
   // handlers read captured tokens straight from KV (which bypasses the row-ACL), so they
   // gate the CALL with `auth: ["admin"]`: without it any anonymous caller could read
   // another address's magic-link token. Not for production.
-  __magicInbox: query(async (ctx, input: { email: string }) => ({ token: await ctx.kv.get(`magiclink:${input.email}`) }), {
-    auth: ["admin"],
-  }),
+  __magicInbox: query(
+    async (ctx, input: { email: string; purpose?: string }) => ({
+      token: await ctx.kv.get(`${input.purpose === "invite" ? "magicinvite" : "magiclink"}:${input.email}`),
+    }),
+    { auth: ["admin"] },
+  ),
   // Dev-only (admin-gated), same shape as __magicInbox: read the password-reset /
   // email-verification token the demo "emailed", so the e2e can complete each flow.
   __pwResetInbox: query(async (ctx, input: { email: string }) => ({ token: await ctx.kv.get(`pwreset:${input.email}`) }), {

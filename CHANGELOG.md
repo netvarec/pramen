@@ -23,6 +23,19 @@ there are no backward-compatibility guarantees yet.
   same `invalid or expired link` 401). Accounts come from `inviteUser`. Default `true`: nothing
   changes. `defaultRoles: []` already denied an unknown address access; this also stops the app
   mailing arbitrary addresses and leaves no empty rows.
+- **Invites are their own kind of magic link (`@pramen/auth`).** `auth_magic_links` gains a
+  nullable `purpose` column (NULL = sign-in, `"invite"`; added by the boot migration). A
+  `requestMagicLink` no longer deletes a pending invite (it replaces only the earlier sign-in
+  link, and a pending invite does not hold it back in the cooldown); redeeming either link
+  retires the other. **`inviteTtlSeconds`** (default `linkTtlSeconds`) sets the invite's own
+  lifetime; before, the send task stamped the 15-minute sign-in TTL on it. **`sendEmail`
+  receives `purpose: "login" | "invite"`** (the type `MagicLinkPurpose`).
+- **`inviteColumns` + `inviteUser({ columns })` (`@pramen/auth`).** Extra users-table columns
+  named in the factory config are written in the same INSERT that creates the invited account,
+  so an app value (the person the account belongs to) is never missing and a NOT NULL extra
+  column can be filled. Names are checked at construction (plain identifiers, none of
+  `USERS_TABLE_COLUMNS`; against the table too when `schema` is passed); an unknown key or a
+  non-scalar value is a 400 before any write; a re-invite leaves them alone, like roles.
 
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest

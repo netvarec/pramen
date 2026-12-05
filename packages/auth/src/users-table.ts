@@ -34,10 +34,13 @@ export function assertUsersTableShape(schema: SchemaDef, table: string): void {
   }
 }
 
+/** A plain SQL identifier: what a users table name, or a column name from config, may be. */
+export const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /** Validate and quote a users table name. It is app config, never request input, but it is
  * interpolated into SQL, so it is constrained rather than trusted by convention. */
 export function usersTable(name: string = DEFAULT_USERS_TABLE): UsersTable {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`@pramen/auth: invalid table name ${JSON.stringify(name)}`);
+  if (!IDENTIFIER_RE.test(name)) throw new Error(`@pramen/auth: invalid table name ${JSON.stringify(name)}`);
   return { name, sql: `"${name}"` };
 }
 

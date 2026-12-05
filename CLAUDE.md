@@ -391,8 +391,19 @@ log) for independent single-writer serialization and storage.
   **Resend cooldown**: `requestMagicLink`, `requestPasswordReset` and `requestEmailVerification`
   send at most one email per address per `resendCooldownSeconds` (default 60; 0 = off), read
   from the token tables' `createdAt`; a request inside the window still answers `{ ok: true }`.
-  For the magic link only an UNREDEEMED link holds the next one back. `inviteUser` is not
-  throttled. A cross-address rate limit belongs at the edge.
+  For the magic link only an UNREDEEMED sign-in link holds the next one back (a pending invite
+  does not). `inviteUser` is not throttled. A cross-address rate limit belongs at the edge.
+
+  **Invites are their own link** (`auth_magic_links.purpose`: NULL = sign-in, `'invite'`):
+  `requestLink(ctx, email, purpose)` deletes only the SAME purpose's links, so a
+  `requestMagicLink` no longer wipes a pending invite; the send task reads the purpose from the
+  ROW (not the payload) for the TTL (`inviteTtlSeconds`, default `linkTtlSeconds`) and hands it
+  to `sendEmail(ctx, { email, token, purpose: "login" | "invite" })`; redeeming any link deletes
+  the address's other unconsumed links. `inviteColumns` (factory config, identifier-checked, no
+  `USERS_TABLE_COLUMNS`, optional `schema` check) lets `inviteUser({ columns })` fill app
+  columns in the SAME INSERT as the account (one statement: a second UPDATE could be cut off on
+  D1); unknown keys / non-scalar values are a 400 before any write; a re-invite never writes
+  them. A deactivated/deleted account is refused by `inviteUser` (400).
 - OIDC login (`@pramen/auth`, opt-in): `createOidcAuth({ issuer, clientId, clientSecret?,
   redirectUri, successRedirect })` → `{ routes }` (spread into `app.routes`, PRE-AUTH) plus
   `oidcHandlers` (spread into handlers). Authorization code + PKCE S256, discovery via

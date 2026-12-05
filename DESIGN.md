@@ -402,7 +402,8 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
 - [x] `@pramen/auth` magic link (passwordless): `createMagicLinkAuth({ sendEmail })` + `magicLinkSchema`,
       `requestMagicLink({email})` / `loginWithMagicLink({token})`. One-time, single-use, time-boxed; the
       token is stored only as a SHA-256 hash (15-min default). Transport is the app's via a pluggable
-      `sendEmail(ctx, {email, token})`; the example/oblaka wire **Cloudflare Email Sending** (the
+      `sendEmail(ctx, {email, token, purpose})` (`"login"` | `"invite"`: an `inviteUser` link has its own
+      row purpose and `inviteTtlSeconds`, and a sign-in request does not replace it); the example/oblaka wire **Cloudflare Email Sending** (the
       `send_email`/`EMAIL` binding, no API keys). Keyed on the immutable `username` (a magic-link user's
       username IS their email), never on the mutable `email` column (which would let a `changeEmail` squat
       another address). `auth_users` gains a unique mutable `email` (contact) and an `active` flag.

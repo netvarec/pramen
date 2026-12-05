@@ -18,7 +18,7 @@
 
 import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore } from "@pramen/server";
 import type { AppTaskMap, CellValue, HandlerContext, HandlerMap, JsonObject, JsonValue, Policy, Row, SchemaDef } from "@pramen/server";
-import { adoptableBy, assertUsersTableShape, sessionIsFrom, tableClaim, usersTable, type UsersTable } from "./users-table.js";
+import { adoptableBy, assertUsersTableShape, IDENTIFIER_RE, sessionIsFrom, tableClaim, USERS_TABLE_COLUMNS, usersTable, type UsersTable } from "./users-table.js";
 export { assertUsersTableShape, USERS_TABLE_COLUMNS } from "./users-table.js";
 import { declareSessionTtl, maxSessionTtlOf, sessionTtlOf } from "./session-ttl.js";
 
@@ -545,14 +545,15 @@ export const authHandlers = createAuthHandlers();
 //
 // A one-time, single-use, time-boxed link emailed to the user. The flow is two
 // anonymous mutations:
-//   requestMagicLink({ email })  -> revokes any pending link, records a pending request
+//   requestMagicLink({ email })  -> revokes any pending sign-in link, records a pending request
 //                                   and enqueues the send task, which mints a token,
 //                                   persists its HASH + expiry and calls your sendEmail.
 //                                   Always returns { ok: true }
 //                                   (no account enumeration: the response is the
 //                                   same whether or not the email has an account).
 //   loginWithMagicLink({ token }) -> validates the token (unexpired, unconsumed),
-//                                   consumes it, find-or-creates the auth_users row
+//                                   consumes it, drops the address's other pending links,
+//                                   find-or-creates the auth_users row
 //                                   (passwordless: empty passwordHash never verifies),
 //                                   and returns the same { token, user } as login.
 //
@@ -570,6 +571,7 @@ export const magicLinkSchema = {
     createdAt: t.int(),
     requestId: t.text(), // the request this link answers; its send task finds the row by it
     sentAt: t.int(), // epoch ms the email went out; NULL while pending
+    purpose: t.text(), // NULL = a sign-in link (requestMagicLink); "invite" = sent by inviteUser
   })),
 };
 
@@ -673,6 +675,13 @@ function parseLinkToken(raw: JsonValue): { token: string } {
   return { token: o.token };
 }
 
+/** What a magic link is for: `"login"` (asked for with `requestMagicLink`) or `"invite"` (sent
+ * by `inviteUser`). Stored in `auth_magic_links.purpose` as NULL and `"invite"`. */
+export type MagicLinkPurpose = "login" | "invite";
+
+/** The SQL predicate picking one purpose's rows (a sign-in link's `purpose` is NULL). */
+const purposeIs = (purpose: MagicLinkPurpose): string => (purpose === "invite" ? "purpose = 'invite'" : "purpose IS NULL");
+
 export interface MagicLinkOptions {
   /** Deliver the link to the recipient. Receives the handler ctx and the raw token, so
    * build the URL however your app routes it, e.g. `${ctx.env.APP_URL}/auth?token=${token}`.
@@ -683,10 +692,25 @@ export interface MagicLinkOptions {
    * inline in the mutation, since a slow SMTP/API call can't hold the mutation's storage
    * transaction open and time the store out. Retries follow the outbox retry policy;
    * a permanent failure dead-letters the task and the token expires unused (users just
-   * request a new link). */
-  sendEmail: (ctx: HandlerContext, args: { email: string; token: string }) => void | Promise<void>;
+   * request a new link). `purpose` says which email to write: `"login"` for a link the
+   * recipient asked for (`requestMagicLink`), `"invite"` for one an admin sent (`inviteUser`). */
+  sendEmail: (ctx: HandlerContext, args: { email: string; token: string; purpose: MagicLinkPurpose }) => void | Promise<void>;
   /** How long the emailed link stays valid, in seconds. Default 900 (15 min). */
   linkTtlSeconds?: number;
+  /** How long an invite link (`inviteUser`) stays valid, in seconds. Default `linkTtlSeconds`.
+   * An invite often waits in an inbox for days, so this is usually longer; it is then a
+   * longer-lived credential: it is still stored only as a hash, works once, and dies when any
+   * link to that address is redeemed. A sign-in request does not replace it. */
+  inviteTtlSeconds?: number;
+  /** Columns of the users table, beyond the built-in ones, that `inviteUser({ columns })` may
+   * set on the account it creates, e.g. `["personId"]`, so an app value lands in the same
+   * INSERT as the account (and a NOT NULL extra column can be filled at all). Names only come
+   * from here, never from the request: each must be a plain identifier and not one of
+   * `USERS_TABLE_COLUMNS`. Pass `schema` too to have them checked against the table. */
+  inviteColumns?: string[];
+  /** The app's schema. When given, the users table's shape (`USERS_TABLE_COLUMNS`) and every
+   * `inviteColumns` entry are checked at construction, not at the first invite. */
+  schema?: SchemaDef;
   /** TTL of the session JWT minted on successful login, in seconds. Default
    * AUTH_SESSION_TTL_SECONDS, else 3600 (1h). Revocation entries are sized to the longest TTL
    * any factory declares, so a long one here keeps a deactivated user's denylist entry alive
@@ -709,7 +733,8 @@ export interface MagicLinkOptions {
   /** Minimum seconds between two links sent to the same address by `requestMagicLink`, while
    * the earlier one is unredeemed. A request inside the window still answers `{ ok: true }` but
    * sends nothing: the link already on its way stays the live one. `inviteUser` (admin) is not
-   * held back. Default 60; 0 turns it off. See {@link resendCooldownMs}. */
+   * held back, and a pending invite does not hold a sign-in link back either. Default 60; 0
+   * turns it off. See {@link resendCooldownMs}. */
   resendCooldownSeconds?: number;
 }
 
@@ -734,6 +759,41 @@ async function inCooldown(ctx: HandlerContext, table: TokenTable, where: string,
   const rows = await ctx.db.exec(`SELECT createdAt FROM ${table} WHERE ${where} ORDER BY createdAt DESC LIMIT 1`, ...params);
   const last = rows[0]?.createdAt;
   return last != null && Date.now() - Number(last) < cooldownMs;
+}
+
+/** Validate `inviteColumns` at construction. They are interpolated into the invite's INSERT,
+ * so, like the table name, they are constrained rather than trusted: plain identifiers, none
+ * of the columns the handlers own (an invite must not set `passwordHash`, `roles` or
+ * `emailVerified` around the rules that guard them), no repeats, and, given the schema,
+ * columns the users table really has. */
+function checkInviteColumns(columns: string[], table: UsersTable, schema: SchemaDef | undefined): ReadonlySet<string> {
+  const builtIn: readonly string[] = USERS_TABLE_COLUMNS;
+  for (const c of columns) {
+    if (!IDENTIFIER_RE.test(c)) throw new Error(`@pramen/auth: invalid inviteColumns entry ${JSON.stringify(c)}`);
+    if (builtIn.includes(c)) throw new Error(`@pramen/auth: inviteColumns may not include the built-in column '${c}'`);
+  }
+  if (new Set(columns).size !== columns.length) throw new Error(`@pramen/auth: inviteColumns lists a column twice`);
+  if (schema) {
+    assertUsersTableShape(schema, table.name);
+    const missing = columns.filter((c) => !(c in schema[table.name]!.fields));
+    if (missing.length > 0) throw new Error(`@pramen/auth: users table '${table.name}' has no column ${missing.join(", ")} (named in inviteColumns)`);
+  }
+  return new Set(columns);
+}
+
+/** Parse `inviteUser`'s `columns`: only keys the factory configured, scalar values (a boolean
+ * is stored 0/1, like every bool column). Anything else is a 400, before any write. */
+function parseInviteColumns(raw: JsonValue | undefined, allowed: ReadonlySet<string>): Record<string, string | number | null> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new BadRequest("columns must be an object");
+  const out: Record<string, string | number | null> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!allowed.has(key)) throw new BadRequest(`column '${key}' cannot be set by an invite`);
+    if (value === null || typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) out[key] = value;
+    else if (typeof value === "boolean") out[key] = value ? 1 : 0;
+    else throw new BadRequest(`column '${key}' must be a string, number, boolean or null`);
+  }
+  return out;
 }
 
 /** Build the `requestMagicLink` / `loginWithMagicLink` handler pair, plus the
@@ -764,6 +824,9 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
   const table = usersTable(opts.table);
   const cooldownMs = resendCooldownMs(opts.resendCooldownSeconds);
   const signup = opts.signup ?? true;
+  const inviteTtlMs = opts.inviteTtlSeconds === undefined ? linkTtlMs : opts.inviteTtlSeconds * 1000;
+  const ttlMs = (purpose: MagicLinkPurpose): number => (purpose === "invite" ? inviteTtlMs : linkTtlMs);
+  const inviteColumns = checkInviteColumns(opts.inviteColumns ?? [], table, opts.schema);
 
   /** Whether `email` may be sent a link: a deactivated account (a deleted one is an inactive
    * tombstone) never, a missing one only when links may sign up. Asked at request time and
@@ -776,19 +839,22 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
     return rows[0] ? isActive(rows[0].active) : signup;
   }
 
-  /** Revoke every link for `email` (only the latest request works), record the new
-   * request as pending and enqueue its send. The task mints the token (see above). */
-  async function requestLink(ctx: HandlerContext, email: string): Promise<void> {
+  /** Revoke every link of the same purpose for `email` (only the latest request of each works),
+   * record the new request as pending and enqueue its send. The task mints the token (see
+   * above). A sign-in request leaves a pending invite alone and the reverse: before purposes,
+   * any `requestMagicLink` deleted the invite an admin had just sent. */
+  async function requestLink(ctx: HandlerContext, email: string, purpose: MagicLinkPurpose): Promise<void> {
     const requestId = crypto.randomUUID();
     const now = Date.now();
-    await ctx.db.exec("DELETE FROM auth_magic_links WHERE email = ?", email);
+    await ctx.db.exec(`DELETE FROM auth_magic_links WHERE email = ? AND ${purposeIs(purpose)}`, email);
     await ctx.db.exec(
-      "INSERT INTO auth_magic_links (tokenHash, email, expiresAt, createdAt, requestId) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO auth_magic_links (tokenHash, email, expiresAt, createdAt, requestId, purpose) VALUES (?, ?, ?, ?, ?, ?)",
       pendingHash(requestId),
       email,
-      now + linkTtlMs,
+      now + ttlMs(purpose),
       now,
       requestId,
+      purpose === "invite" ? "invite" : null,
     );
     await ctx.tasks.enqueue({ kind: "sendMagicLinkEmail", payload: { email, requestId } });
   }
@@ -807,12 +873,14 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
      * Piggybacks on the sendMagicLinkEmail task, so the send happens outside the
      * mutation's storage transaction. */
     inviteUser: mutation(
-      async (ctx, input: { email: string; roles?: string[] }) => {
+      async (ctx, input: { email: string; roles?: string[]; columns?: Record<string, string | number | boolean | null> }) => {
         const { email } = parseEmail(input);
         const roles =
           Array.isArray(input?.roles) && input.roles.every((r) => typeof r === "string" && r.length > 0)
             ? input.roles
             : defaultRoles;
+        // Checked before anything is written, so a bad key fails the call whole.
+        const columns = parseInviteColumns(input?.columns, inviteColumns);
         const now = Date.now();
         // Existence check on username (== email, per magic-link convention); a re-invite
         // MUST NOT overwrite roles; that's setUserRoles's job.
@@ -831,19 +899,25 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
         if (existing.length === 0) {
           // Same shape as loginWithMagicLink's find-or-create path: username-only, no
           // `email` column set. The address is unproven until the link is redeemed, which is
-          // when loginWithMagicLink records it.
+          // when loginWithMagicLink records it. The app's `columns` go in the SAME statement:
+          // a second UPDATE could be cut off on D1 (each statement commits alone) and leave
+          // an account without, say, the person it belongs to, and a NOT NULL extra column
+          // could not be inserted without them at all. A re-invite never writes them, like
+          // roles. Names are the factory's own config (checkInviteColumns), never the input.
+          const extra = Object.keys(columns);
           await ctx.db.exec(
-            `INSERT INTO ${table.sql} (username, passwordHash, roles, active, createdAt) VALUES (?, ?, ?, ?, ?)`,
+            `INSERT INTO ${table.sql} (username, passwordHash, roles, active, createdAt${extra.map((c) => `, "${c}"`).join("")}) VALUES (?, ?, ?, ?, ?${", ?".repeat(extra.length)})`,
             email,
             "",
             JSON.stringify(roles),
             1,
             now,
+            ...extra.map((c) => columns[c]!),
           );
         }
         // Reuse magic-link machinery so login flow is identical whether the user was
         // self-signed-up or admin-invited.
-        await requestLink(ctx, email);
+        await requestLink(ctx, email, "invite");
         return { ok: true, created: existing.length === 0 };
       },
       { auth: ["admin"] },
@@ -860,9 +934,9 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
         // address cannot redeem what lands in it.
         if (
           (await mayReceiveLink(ctx, input.email)) &&
-          !(await inCooldown(ctx, "auth_magic_links", "email = ? AND consumedAt IS NULL", [input.email], cooldownMs))
+          !(await inCooldown(ctx, "auth_magic_links", `email = ? AND consumedAt IS NULL AND ${purposeIs("login")}`, [input.email], cooldownMs))
         ) {
-          await requestLink(ctx, input.email);
+          await requestLink(ctx, input.email, "login");
         }
         return { ok: true };
       },
@@ -934,6 +1008,9 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
         } catch {
           /* the address stays unrecorded; the next sign-in retries */
         }
+        // One link signed them in, so every other pending one for the address dies with it:
+        // an invite redeemed leaves no sign-in link live, and the reverse.
+        await ctx.db.exec("DELETE FROM auth_magic_links WHERE email = ? AND consumedAt IS NULL", email);
         const token = await signToken({ sub: email, roles, ...tableClaim(table, ctx.store) }, secretOf(ctx), { ttlSeconds: sessionTtl(ctx) });
         return { token, user: { username: email, roles } };
       },
@@ -945,18 +1022,24 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
     sendMagicLinkEmail: async (ctx, payload) => {
       const { email, requestId, token: legacy } = payload as SendPayload;
       if (requestId === undefined) {
-        if (legacy !== undefined && (await legacyTokenIsLive(ctx, "auth_magic_links", legacy))) await opts.sendEmail(ctx, { email, token: legacy });
+        if (legacy !== undefined && (await legacyTokenIsLive(ctx, "auth_magic_links", legacy))) {
+          await opts.sendEmail(ctx, { email, token: legacy, purpose: "login" });
+        }
         return;
       }
+      // The purpose (and so the TTL) comes from the row the request wrote, not the payload.
+      const link = (await ctx.db.exec("SELECT purpose FROM auth_magic_links WHERE requestId = ? LIMIT 1", requestId))[0];
+      if (!link) return; // superseded or redeemed since
+      const purpose: MagicLinkPurpose = link.purpose === "invite" ? "invite" : "login";
       // Re-checked here, right before minting: the account may have been deactivated or
       // deleted since the request. The pending row is dropped, so it can never be minted later.
       if (!(await mayReceiveLink(ctx, email))) {
         await ctx.db.exec("DELETE FROM auth_magic_links WHERE requestId = ?", requestId);
         return;
       }
-      const token = await mintForRequest(ctx, "auth_magic_links", requestId, Date.now() + linkTtlMs);
+      const token = await mintForRequest(ctx, "auth_magic_links", requestId, Date.now() + ttlMs(purpose));
       if (token === null) return;
-      await opts.sendEmail(ctx, { email, token });
+      await opts.sendEmail(ctx, { email, token, purpose });
       await markSent(ctx, "auth_magic_links", requestId);
     },
   };
