@@ -32,6 +32,12 @@ export function assertUsersTableShape(schema: SchemaDef, table: string): void {
   if (missing.length > 0) {
     throw new Error(`@pramen/auth: users table '${table}' lacks ${missing.join(", ")} (it must have the authSchema.auth_users shape; extra columns are fine)`);
   }
+  // The username IS the identity (the JWT `sub`), and the invite's `ON CONFLICT (username)`
+  // INSERT is refused by SQLite unless a PRIMARY KEY or UNIQUE constraint backs it.
+  const username = entity.fields.username!;
+  if (!username.primaryKey && !username.unique) {
+    throw new Error(`@pramen/auth: users table '${table}' must make 'username' its primary key or unique`);
+  }
 }
 
 /** A plain SQL identifier: what a users table name, or a column name from config, may be. */

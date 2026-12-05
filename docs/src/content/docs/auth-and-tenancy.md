@@ -387,9 +387,13 @@ const handlers = { ...authHandlers, ...magic /* … */ };
 - **`inviteUser({ email, roles?, columns? })`** (admin only) creates a passwordless account
   with those roles and sends it an **invite** link. Re-inviting an existing account resends the
   invite and leaves its roles alone; passing `columns` for one is a 400 (they are only written
-  when the invite creates the account), and so is a deactivated or deleted account. Two first
-  invites racing for the same address (on D1) do not fail: the one that loses answers
-  `created: false` and still sends its invite.
+  when the invite creates the account), and so is a deactivated or deleted account. An account
+  that has already signed in (it has a password, or a link proved its address) is sent a
+  **sign-in** link instead (`purpose: "login"`, `linkTtlSeconds`): it is not being onboarded,
+  and a days-long credential in its inbox is not what a re-invite is for. Two first invites
+  racing for the same address (on D1) do not fail: the one that loses answers
+  `created: false` and still sends its invite, if the `columns` it passed match the winning
+  row (else a 400); if that row was deleted again in between, it answers 409.
 
 **Invites.** An invite is a magic link of its own kind (`auth_magic_links.purpose`):
 
@@ -401,7 +405,7 @@ const handlers = { ...authHandlers, ...magic /* … */ };
   days to be opened, so it is usually set longer, e.g. `7 * 24 * 3600`. That makes it a
   longer-lived credential: still stored only as a hash and good for one sign-in, but whoever
   reads the inbox within that window gets in. Pick the shortest window your users need; more
-  than 30 days is refused at construction. Deactivating or deleting the account deletes its
+  than 30 days is refused at construction (for `linkTtlSeconds` too, since it is the default). Deactivating or deleting the account deletes its
   pending links, so reactivating it later does not bring an old invite back.
 - **`sendEmail` is told which one it is** (`purpose: "login" | "invite"`), so the invite can
   say "you're invited" and the right expiry.
@@ -416,7 +420,7 @@ const magic = createMagicLinkAuth({
   table: "members",
   inviteColumns: ["personId"],
   inviteTtlSeconds: 7 * 24 * 3600,
-  schema, // optional: checks the table's shape and the columns at construction
+  schema, // required with inviteColumns: the columns and their values are checked against it
 });
 
 await pramen.call("inviteUser", { email: "ada@example.com", roles: ["user"], columns: { personId: "p-42" } });
@@ -425,11 +429,15 @@ await pramen.call("inviteUser", { email: "ada@example.com", roles: ["user"], col
   Column names come only from the factory config, never from the request: each must be a plain
   identifier and not one of the built-in `USERS_TABLE_COLUMNS` (an invite cannot set
   `passwordHash`, `roles` or `emailVerified` around their own rules; SQLite column names are
-  case-insensitive, so `EmailVerified` is refused too). A key not listed, or a value that is
-  not a string, number, boolean or null, is a 400 before anything is written. With `schema`,
-  a NOT NULL extra column without a default must be listed (else construction fails), and an
-  invite without a value for it is a 400 naming the column; without `schema` the database
-  refuses that INSERT instead, with its own error. With a NOT NULL extra column, also pass
+  case-insensitive, so `EmailVerified` is refused too). `schema` is required with
+  `inviteColumns`: the INSERT is raw SQL, so the ORM's per-type checks never run, and the
+  schema is what each value is checked against instead (a `t.uuid()` value must parse, a
+  `t.bool()` takes a boolean or 0/1, a `t.int()` an integer). A json or fileRef column cannot be
+  listed. A key not listed, or a value of the wrong type, is a 400 before anything is written.
+  A NOT NULL extra column without a default (a non-`username` text primary key included) must be
+  listed (else construction fails), and an invite without a value for it is a 400 naming the
+  column. A `generated()` column is minted by the INSERT when no value is given. The table's
+  `username` must be its primary key or unique. With a NOT NULL extra column, also pass
   `signup: false`: a sign-up through `loginWithMagicLink` has no value for it.
 
 **Invite-only: `signup: false`.** By default a magic link signs up whoever owns the address:

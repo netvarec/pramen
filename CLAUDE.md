@@ -400,15 +400,20 @@ log) for independent single-writer serialization and storage.
   ROW (not the payload) for the TTL (`inviteTtlSeconds`, default `linkTtlSeconds`) and hands it
   to `sendEmail(ctx, { email, token, purpose: "login" | "invite" })`; redeeming any link deletes
   the address's other unconsumed links. `inviteColumns` (factory config, identifier-checked, no
-  `USERS_TABLE_COLUMNS`, optional `schema` check) lets `inviteUser({ columns })` fill app
+  `USERS_TABLE_COLUMNS`, REQUIRES `schema`: the INSERT is raw, so each value is type-checked
+  against its field there (uuid parses, bool 0/1, int integer; json/fileRef columns refused at
+  construction); a `generated()` column is minted by the INSERT) lets `inviteUser({ columns })` fill app
   columns in the SAME INSERT as the account (one statement: a second UPDATE could be cut off on
   D1); names compared lowercased (SQLite is case-insensitive), `__proto__`/`constructor`/
   `prototype` refused; with `schema` an unlisted NOT NULL no-default extra column fails
   construction and a listed one is required (400); unknown keys / non-scalar values are a 400
   before any write; a re-invite with `columns` is a 400 (never silently dropped). The INSERT is
   `ON CONFLICT (username) DO NOTHING RETURNING`, so a concurrent first invite answers
-  `created: false` after re-checking the winning row. `inviteTtlSeconds` must be in (0, 30
-  days]. A deactivated/deleted account is refused by `inviteUser` (400).
+  `created: false` after re-checking the winning row (its supplied `columns` must match, else
+  400; a winner gone by the re-read is a 409, nothing sent); `username` must be PK or unique
+  (`assertUsersTableShape`). A re-invite of an ONBOARDED account (password or verified email)
+  sends a `"login"` link at `linkTtlSeconds`, never the days-long invite TTL.
+  `inviteTtlSeconds` and `linkTtlSeconds` must be in (0, 30 days]. A deactivated/deleted account is refused by `inviteUser` (400).
   **Links die with the account**: `setUserActive(false)` and `deleteUser` delete the username's
   `auth_magic_links` rows (`dropMagicLinks`, guarded by a `sqlite_master` lookup because the
   table exists only with `magicLinkSchema`), and `loginWithMagicLink` refuses a link whose
