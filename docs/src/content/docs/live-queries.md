@@ -37,6 +37,12 @@ tenant via the query string (`?token=...&tenant=...`); the Worker folds them int
 headers for the rest of the flow. The `@pramen/client` library handles this for you:
 see [Clients](/docs/client).
 
+With the opt-in cookie transport (`AUTH_COOKIE`), a same-origin socket needs no token at all:
+the browser sends the session cookie with the upgrade, so nothing sensitive is in the url. The
+upgrade must carry an `Origin` equal to the Worker's; a cookie on a socket from any other
+origin is closed at once with `4401`. See
+[Cookie sessions](/docs/auth-and-tenancy#cookie-sessions-on-rpc-and-live-auth_cookie).
+
 ## Token expiry and revocation
 
 The token is verified **once, at upgrade**, and the socket's identity is fixed from then

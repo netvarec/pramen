@@ -702,6 +702,34 @@ ordinary `/rpc` path with the user's real identity, so refresh still refuses a d
 account or a token older than a password reset. Refresh at about half the TTL, as for a bearer
 client.
 
+### Cookie sessions on /rpc and /live (`AUTH_COOKIE`)
+
+By default a browser client holds its token in script (and `/live` carries it in `?token=`,
+where it can end up in logs). Set `AUTH_COOKIE` to a cookie name (`__Host-pramen`, the
+`sessionCookie` default) and the Worker also accepts the session from that cookie on `/rpc` and
+`/live`. The token then lives in an `HttpOnly` cookie no script can read, so an XSS bug cannot
+carry it away (it can still act as the user while the page is open).
+
+- **Same-origin only, on every method.** The cookie counts only when the request comes from the
+  Worker's own origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin`). That holds for
+  GET too, since a GET to `/rpc` reaches a handler and a top-level navigation from another site
+  carries a `SameSite=Lax` cookie. A cookie on any other request is refused with `403`
+  (`forbidden`) and left in place.
+- **WebSocket upgrades** need an `Origin` equal to the Worker's. A foreign one is accepted and
+  closed at once with `4401`.
+- **CORS never allows credentials.** `access-control-allow-credentials` is never sent, under
+  `CORS_ORIGINS=*` or an allowlist alike, and a cross-origin request carrying the cookie is
+  refused. A cross-origin client keeps using a bearer token.
+- **A bearer token still wins** when both are sent.
+- **An unusable cookie** (expired, forged, revoked) is answered `401` with a `Set-Cookie` that
+  clears it, because script cannot delete an `HttpOnly` cookie. Without that, every later call,
+  a sign-in included, would be refused again.
+
+The Worker never sets the cookie: your sign-in flow does, with `sessionCookie` from an app route
+(see the recipe above), and signs out with `clearSessionCookie`. On plain-http localhost the
+cookie is named without its `__Host-` prefix (`pramen`), and the Worker reads it under that name.
+`@pramen/client` needs no token in this mode (see [Clients](/docs/client#cookie-sessions)).
+
 ## Tenancy
 
 Each tenant is a Durable Object addressed by the `X-Pramen-Tenant` header (default

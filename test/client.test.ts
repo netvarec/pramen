@@ -162,6 +162,44 @@ describe("a refused token (#76)", () => {
     expect(refused).toBe(0);
   });
 
+  test("cookie session: no token, credentials pinned to same-origin, a 401 still calls onUnauthorized", async () => {
+    const inits: RequestInit[] = [];
+    const fetchImpl: FetchLike = async (_url, init) => {
+      inits.push(init ?? {});
+      return jsonResponse({ ok: false, error: "session revoked", code: "unauthorized" }, { status: 401 });
+    };
+    let refused = 0;
+    const client = createClient({ url: "https://x.example", fetchImpl, cookieSession: true, onUnauthorized: () => refused++ });
+    await expect(client.call("me" as never)).rejects.toMatchObject({ status: 401 });
+    expect(refused).toBe(1);
+    expect(inits[0]!.credentials).toBe("same-origin");
+    expect(new Headers(inits[0]!.headers).get("authorization")).toBeNull();
+  });
+
+  test("without cookieSession, a token-less 401 (a wrong password on login) is not a refused session", async () => {
+    const fetchImpl: FetchLike = async () => jsonResponse({ ok: false, error: "invalid username or password", code: "unauthorized" }, { status: 401 });
+    let refused = 0;
+    const client = createClient({ url: "https://x.example", fetchImpl, onUnauthorized: () => refused++ });
+    await expect(client.call("login" as never)).rejects.toMatchObject({ status: 401 });
+    expect(refused).toBe(0);
+  });
+
+  test("cookie session: the live url carries no token", () => {
+    const urls: string[] = [];
+    class RecordingWS {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      addEventListener() {}
+      send() {}
+      close() {}
+    }
+    const client = createClient({ url: "https://x.example", tenant: "acme", fetchImpl: async () => jsonResponse({ ok: true, result: 1 }), WebSocketImpl: RecordingWS as unknown as typeof WebSocket });
+    client.subscribe("listNotes" as never, undefined, { onData: () => {} });
+    expect(urls).toEqual(["wss://x.example/live?tenant=acme"]);
+    client.close();
+  });
+
   test("a live socket closed 4401 stays down, reports unauthorized and calls onUnauthorized", async () => {
     let opened = 0;
     class RefusedWS {

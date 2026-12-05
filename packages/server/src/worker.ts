@@ -5,7 +5,7 @@
 // returned fetch with the matching DO class; a consumer just re-exports both.
 
 import { authorizeTenant, isAdmin } from "./auth";
-import { authenticateRequest, isWebSocketUpgrade, misconfiguration } from "./request-auth";
+import { authenticateRequest, clearSessionCookie, isWebSocketUpgrade, misconfiguration } from "./request-auth";
 import { dispatch, tasksFacade, bindTasks } from "./runtime/dispatch";
 import type { BootstrapFn, EnvBag } from "./sdk/handlers";
 import type { JsonValue } from "./sdk/infer";
@@ -69,8 +69,19 @@ export interface Env {
   FILES_SECRET?: string;
   /** Optional CORS allowlist for /rpc + /live: comma-separated origins, or `*`.
    * Unset = no CORS headers (same-origin only). Lets a browser client call a
-   * cross-origin Worker directly (e.g. a separate dev port). */
+   * cross-origin Worker directly (e.g. a separate dev port). Credentials are never allowed
+   * cross-origin: a cross-origin caller authenticates with a bearer token, and a session
+   * cookie (`AUTH_COOKIE`) counts only on a same-origin request. */
   CORS_ORIGINS?: string;
+  /** Opt-in cookie transport: the name of a session cookie (e.g. `__Host-pramen`, set by the
+   * app with `sessionCookie`) that /rpc and /live accept in place of a bearer token, so a
+   * browser client need not keep its token where script can read it. Honoured ONLY on a
+   * same-origin request (`Sec-Fetch-Site: same-origin` or a matching `Origin`; a WebSocket
+   * upgrade needs a matching `Origin`), on every method, since a GET can reach a handler. A
+   * cookie from anywhere else is refused (403, or close 4401 on /live). A bearer token still
+   * wins. An unusable cookie (expired, forged, revoked) is answered 401 with a `Set-Cookie`
+   * that clears it, because script cannot remove an HttpOnly cookie. Unset: cookies ignored. */
+  AUTH_COOKIE?: string;
   /** "true" to apply destructive schema migrations on the D1 path. Off by default. */
   PRAMEN_ALLOW_DESTRUCTIVE?: string;
   /** "true" ignores a matching boot fingerprint and runs the full boot (#100): the escape hatch
@@ -170,8 +181,11 @@ const forbidden = (what: string) => json({ ok: false, error: `access denied: ${w
 const badRequest = (msg: string) => json({ ok: false, error: msg, code: "bad_request" }, 400);
 
 /** CORS response headers for an allowed origin, or `{}` when CORS is off / the
- * origin isn't allowlisted. Authorization is a request header, never a cookie, so
- * `*` is safe (no credentials mode). */
+ * origin isn't allowlisted. A cross-origin caller authenticates with the Authorization
+ * header, so `*` is safe: `access-control-allow-credentials` is NEVER sent, and a session
+ * cookie (`AUTH_COOKIE`) only counts on a same-origin request anyway (`authenticateRequest`
+ * with `sameOriginOnly`). Never add credentials here: with them, an allowlisted origin's page
+ * could read responses made with the user's cookie. */
 function corsHeaders(origin: string | null, env: Env): Record<string, string> {
   if (!origin || !env.CORS_ORIGINS) return {};
   const allow = env.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean);
@@ -615,7 +629,8 @@ export function makeWorker(app: PramenApp) {
     const isWs = isWebSocketUpgrade(request);
 
     // Browser WebSockets can't set headers, so /live accepts the bearer token and
-    // tenant via the query string; fold them into headers for the rest of the flow.
+    // tenant via the query string; fold them into headers for the rest of the flow. (With
+    // `AUTH_COOKIE`, a same-origin socket needs no token at all: the cookie rides the upgrade.)
     let req = request;
     if (isWs) {
       const h = new Headers(request.headers);
@@ -632,14 +647,35 @@ export function makeWorker(app: PramenApp) {
 
     // The same function an embedding app calls for its own routes (`authenticateRequest`):
     // strategy from env, `toIdentity`, revocation. One implementation, so they cannot drift.
-    const { identity, rejected, revoked } = await authenticateRequest(req, env);
+    // The session cookie (opt-in, `AUTH_COOKIE`) counts only on a same-origin request, on
+    // every method: a GET to /rpc reaches a handler, and a top-level navigation from another
+    // site carries a SameSite=Lax cookie.
+    const { identity, rejected, revoked, via, reason } = await authenticateRequest(req, env, {
+      cookie: env.AUTH_COOKIE || undefined,
+      sameOriginOnly: true,
+    });
+
+    // A cookie on a request from another origin: refused, and the cookie is left alone
+    // (clearing it would let any site sign the user out). Never served as anonymous either,
+    // so a caller learns the session was not used. A socket gets the 4401 a browser can read.
+    if (rejected && reason === "cross_origin") {
+      if (isWs) return unauthorizedToken(true);
+      return withCors(json({ ok: false, error: "session cookie refused on a cross-origin request", code: "forbidden" }, 403), cors);
+    }
+    // An unusable session COOKIE must also be cleared: script cannot remove an HttpOnly
+    // cookie, so without this every later call (a sign-in included) would be refused again.
+    const clearCookie = via === "cookie" && (rejected || revoked) ? clearSessionCookie({ name: env.AUTH_COOKIE, request }) : null;
+    const withClear = (res: Response): Response => {
+      if (clearCookie) res.headers.append("set-cookie", clearCookie);
+      return res;
+    };
 
     // A bearer token that was SENT and did not verify (expired, forged, a rotated secret or
     // key) fails closed, like a revoked one below: serving it as anonymous answered "your
     // session is over" with a 403 indistinguishable from "you may not see this" (#76). No
     // token at all is still anonymous.
     // (A 101 is returned as is: `withCors` rebuilds the Response and would drop its socket.)
-    if (rejected) return isWs ? unauthorizedToken(true) : withCors(unauthorizedToken(false), cors);
+    if (rejected) return isWs ? unauthorizedToken(true) : withCors(withClear(unauthorizedToken(false)), cors);
 
     // Hard revocation (deactivate / delete / compromise), independent of token TTL: a
     // revoked `sub` is on the KV denylist (written by @pramen/auth's setUserActive(false)
@@ -652,7 +688,7 @@ export function makeWorker(app: PramenApp) {
     // socket is re-checked by the DO per frame and before each push.
     // Synthetic identities (callPrivileged) never pass through here, so they're unaffected.
     if (revoked) {
-      return withCors(json({ ok: false, error: "session revoked", code: "unauthorized" }, 401), cors);
+      return withCors(withClear(json({ ok: false, error: "session revoked", code: "unauthorized" }, 401)), cors);
     }
 
     // --- admin: list known (tenant, partition) DOs from the registry ---

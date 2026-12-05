@@ -476,6 +476,15 @@ log) for independent single-writer serialization and storage.
   Refreshing a cookie session: NOT `callPrivileged` (its identity has no `iat`, which
   `refreshSession` refuses), but the Worker's own `fetch` in-process with the token as Bearer on
   the incoming request's origin (docs: auth-and-tenancy).
+  **`AUTH_COOKIE=<name>`** (opt-in) makes /rpc and /live accept that cookie too, through the same
+  call with `sameOriginOnly: true` (EVERY method: a GET reaches a handler, and a cross-site
+  navigation carries a Lax cookie). A cross-origin cookie → 403 `forbidden` (a WS upgrade: close
+  4401), cookie kept; an unusable/revoked cookie → 401 plus a clearing `Set-Cookie` (script cannot
+  drop an HttpOnly cookie, so without it even `login` would 401 forever). `corsHeaders` NEVER sends
+  `access-control-allow-credentials`; keep it that way. The Worker never SETS the cookie (the app's
+  sign-in route does, with `sessionCookie`). `@pramen/client` pins `credentials: "same-origin"`; with
+  `cookieSession: true` (opt-in: a token-less 401 is otherwise a handler's own, e.g. a wrong
+  `login` password) `onUnauthorized` also fires for a refused request that sent NO token.
 - Password reset + email verification (`@pramen/auth`, opt-in): two one-time-email-token
   flows built on the magic-link machinery: mint a random token, store only its SHA-256
   **hash** + expiry in the shared `emailTokenSchema` table (`auth_email_tokens`, discriminated

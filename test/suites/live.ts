@@ -48,4 +48,32 @@ export async function runLive(base: string, wsUrl: string): Promise<void> {
   const wsPush = await live.next(isList, "list push after WS mutation");
   assert(wsPush.result.some((n: any) => n.title === "via-ws"), "WS mutation pushed to the list");
   live.close();
+
+  // Cookie transport (AUTH_COOKIE, set in the local env): the same session in a cookie, no token
+  // in the url. On plain-http localhost the cookie is `pramen` (the `__Host-` prefix needs https).
+  const cookieWs = `${wsUrl}?tenant=${TENANT}`;
+  const viaCookie = wsClient(cookieWs, { cookie: `pramen=${auth}`, origin: base });
+  await viaCookie.ready;
+  viaCookie.send({ type: "subscribe", id: "list", name: "listNotes" });
+  const cookieList = await viaCookie.next(isList, "cookie socket: initial list");
+  assert(cookieList.result.some((n: any) => n.title === "via-ws"), "cookie socket: authenticated by the cookie (admin sees the notes)");
+  viaCookie.close();
+
+  const foreign = wsClient(cookieWs, { cookie: `pramen=${auth}`, origin: "https://evil.example" });
+  assert((await foreign.closed()) === 4401, "cookie socket: a foreign Origin is closed 4401");
+
+  const crossSite = await fetch(`${base}/rpc/listNotes`, {
+    method: "POST",
+    headers: { cookie: `pramen=${auth}`, origin: "https://evil.example", "content-type": "application/json", "x-pramen-tenant": TENANT },
+    body: "{}",
+  });
+  assert(crossSite.status === 403, "cookie /rpc: a cross-site POST is refused (403)");
+  assert(crossSite.headers.get("access-control-allow-credentials") === null, "cookie /rpc: CORS never allows credentials");
+  const sameOrigin = await fetch(`${base}/rpc/listNotes`, {
+    method: "POST",
+    headers: { cookie: `pramen=${auth}`, origin: base, "content-type": "application/json", "x-pramen-tenant": TENANT },
+    body: "{}",
+  });
+  const sameBody = (await sameOrigin.json()) as any;
+  assert(sameOrigin.status === 200 && sameBody.result.length > 0, "cookie /rpc: a same-origin POST is authenticated by the cookie");
 }
