@@ -119,14 +119,72 @@ export async function isIssuedBeforeNotBefore(kv: Kv, username: string, iat: unk
   return typeof iat !== "number" || iat < notBefore;
 }
 
-/** Is this verified identity revoked, by the denylist or by a not-before instant newer
- * than its `iat`? Shared by the Worker (per request, the WS upgrade included) and the DO
- * (per socket frame and before each push), so the two cannot disagree on what "revoked"
- * means. An identity with no string `userId` (anonymous, a synthetic callPrivileged one)
- * is never revoked. */
-export async function isIdentityRevoked(kv: Kv, identity: { userId?: unknown; iat?: unknown } | null): Promise<boolean> {
+// --- per-session revocation (one token, by its `jti`) ---------------------------
+//
+// The two mechanisms above are username-scoped: they end EVERY session of a user. "Sign out
+// this device" or "kill this stolen cookie" wants one token only, and the user's other
+// sessions untouched. Every token `@pramen/auth` mints carries a random `jti`; revoking it
+// writes one key per token, self-expiring when the token itself does (`untilExp` is the
+// token's `exp`), so the list only ever holds tokens that could still verify.
+//
+// The key is a SHA-256 of (sub, jti), not the bare jti: a `jti` is only unique per issuer
+// (an external IdP may mint short or predictable ones), so revoking one user's token must
+// never revoke another user's that happens to share it. The hash also gives a fixed-length
+// key, whatever the `jti` length, so every `jti` fits KV's 512-byte key limit.
+
+const hexOf = (buf: ArrayBuffer): string => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+async function revokedJtiKey(sub: string, jti: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${sub}\0${jti}`));
+  return `authRevokedJti:${hexOf(digest)}`;
+}
+
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+
+/** Revoke the ONE token of user `sub` whose `jti` this is, until `untilExp` (epoch seconds,
+ * the token's `exp`), when it would have stopped verifying on its own. The TTL is clamped to
+ * KV's 60s minimum; a token already past `untilExp` needs no entry, so nothing is written.
+ * `untilExp` undefined (an exp-less token, only an external issuer mints one) writes a
+ * PERMANENT entry: such a token never expires, so neither may its revocation.
+ *
+ * Returns false, writing nothing, when there is nothing to revoke by: no `sub` or no `jti`
+ * (anything but a non-empty string: a token minted before pramen added the claim, or an
+ * external token without one). So a
+ * caller can pass `identity.userId` / `identity.jti` straight through. */
+export async function revokeSessionToken(kv: Kv, sub: unknown, jti: unknown, untilExp?: number): Promise<boolean> {
+  if (!nonEmpty(sub) || !nonEmpty(jti)) return false;
+  const key = await revokedJtiKey(sub, jti);
+  if (untilExp === undefined) {
+    await kv.put(key, "1");
+    return true;
+  }
+  const remaining = Math.ceil(untilExp - Date.now() / 1000);
+  if (!Number.isFinite(remaining) || remaining <= 0) return true; // already dead on its own
+  await kv.put(key, "1", { expirationTtl: Math.max(MIN_KV_TTL_SECONDS, remaining) });
+  return true;
+}
+
+/** Has user `sub`'s token with this `jti` been revoked by {@link revokeSessionToken}? A token
+ * with no (string) `jti` has nothing to look up and is never revoked here: tokens minted
+ * before pramen added the claim, and an external IdP's tokens without one, stay valid. */
+export async function isTokenRevoked(kv: Kv, sub: unknown, jti: unknown): Promise<boolean> {
+  if (!nonEmpty(sub) || !nonEmpty(jti)) return false;
+  return (await kv.get(await revokedJtiKey(sub, jti))) != null;
+}
+
+/** Is this verified identity revoked, by the denylist, by a not-before instant newer than
+ * its `iat`, or by its own `jti`? Shared by the Worker (per request, the WS upgrade
+ * included) and the DO (per socket frame and before each push), so the two cannot disagree
+ * on what "revoked" means. The lookups run in parallel (the jti one only when the identity
+ * has a `jti`). An identity with no string `userId` (anonymous, a synthetic callPrivileged
+ * one) is never revoked. */
+export async function isIdentityRevoked(kv: Kv, identity: { userId?: unknown; iat?: unknown; jti?: unknown } | null): Promise<boolean> {
   const sub = typeof identity?.userId === "string" ? identity.userId : undefined;
   if (!sub) return false;
-  const [denied, stale] = await Promise.all([isSessionDenied(kv, sub), isIssuedBeforeNotBefore(kv, sub, identity?.iat)]);
-  return denied || stale;
+  const [denied, stale, revoked] = await Promise.all([
+    isSessionDenied(kv, sub),
+    isIssuedBeforeNotBefore(kv, sub, identity?.iat),
+    isTokenRevoked(kv, sub, identity?.jti),
+  ]);
+  return denied || stale || revoked;
 }
