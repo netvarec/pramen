@@ -702,6 +702,47 @@ ordinary `/rpc` path with the user's real identity, so refresh still refuses a d
 account or a token older than a password reset. Refresh at about half the TTL, as for a bearer
 client.
 
+### Cookie sessions on /rpc and /live (`AUTH_COOKIE`)
+
+By default a browser client holds its token in script (and `/live` carries it in `?token=`,
+where it can end up in logs). Set `AUTH_COOKIE` to a cookie name (`__Host-pramen`, the
+`sessionCookie` default) and the Worker also accepts the session from that cookie on `/rpc` and
+`/live`. The token then lives in an `HttpOnly` cookie no script can read, so an XSS bug cannot
+carry it away (it can still act as the user while the page is open).
+
+- **Same-origin only, on every method.** The cookie counts only when the request comes from the
+  Worker's own origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin`). That holds for
+  GET too, since a GET to `/rpc` reaches a handler and a top-level navigation from another site
+  carries a `SameSite=Lax` cookie. A cookie on any other request is refused with `403`
+  (`forbidden`) and left in place.
+- **WebSocket upgrades** use the cookie only with an `Origin` equal to the Worker's. With any
+  other `Origin` (`null` included) the cookie is **ignored** and the socket continues anonymous:
+  a browser sends the host's cookies on every upgrade, whichever page opened it, so a token-less
+  cross-origin live client, or another `localhost` port sharing the host's cookies, must not be
+  shut out for a cookie it never meant to use. It is not closed `4401` either, because that
+  means "your session is over" and a client redirecting to sign-in on it would loop. Behind a dev
+  proxy that keeps the page's `Origin` (e.g. Vite on `:5173` forwarding `/live` to `:8787`), the
+  socket is therefore anonymous: have the proxy rewrite `Origin` to the Worker's
+  (`changeOrigin`), or serve the page from the Worker's origin.
+- **CORS never allows credentials.** `access-control-allow-credentials` is never sent, under
+  `CORS_ORIGINS=*` or an allowlist alike, and a cross-origin request carrying the cookie is
+  refused (`Origin: null` and an `http`/`https` or port mismatch count as cross-origin). A
+  cross-origin client keeps using a bearer token.
+- **A bearer token still wins** when both are sent.
+- **An unusable cookie** (expired, forged, revoked) is answered `401` with a `Set-Cookie` that
+  clears it, because script cannot delete an `HttpOnly` cookie. Without that, every later call,
+  a sign-in included, would be refused again. On `/live` the upgrade is accepted and closed
+  `4401`, and the clearing `Set-Cookie` rides the handshake.
+- **The name must start with `__Host-`** on a deployed host, or the Worker refuses to serve
+  (`500`, logged once, like the other deployment checks). Without the prefix a sibling subdomain
+  could set a cookie of the same name for the parent domain: sign the user in as someone else,
+  shadow their session, or overwrite it to sign them out.
+
+The Worker never sets the cookie: your sign-in flow does, with `sessionCookie` from an app route
+(see the recipe above), and signs out with `clearSessionCookie`. On plain-http localhost the
+cookie is named without its `__Host-` prefix (`pramen`), and the Worker reads it under that name.
+`@pramen/client` needs no token in this mode (see [Clients](/docs/client#cookie-sessions)).
+
 ## Tenancy
 
 Each tenant is a Durable Object addressed by the `X-Pramen-Tenant` header (default

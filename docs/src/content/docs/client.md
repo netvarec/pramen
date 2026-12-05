@@ -20,6 +20,31 @@ const note = await pramen.call("createNote", { title: "hi", body: "..." }); // t
 const stop = pramen.subscribe("listNotes", undefined, { onData: (notes) => render(notes) });
 ```
 
+### Cookie sessions
+
+When the Worker sets `AUTH_COOKIE` and your sign-in flow stores the session in an `HttpOnly`
+cookie (see [Cookie sessions](/docs/auth-and-tenancy#cookie-sessions-on-rpc-and-live-auth_cookie)),
+create the client on the **same origin**, **without a token**, with `cookieSession: true`:
+
+```ts
+const pramen = createClient<typeof app.handlers>({
+  url: location.origin,
+  cookieSession: true,
+  onUnauthorized: () => location.assign("/sign-in"), // the cookie expired or was revoked
+});
+```
+
+`call()` sends `credentials: "same-origin"` (never `"include"`: the Worker refuses a
+cross-origin cookie anyway), and the live socket's url carries no `?token=`; the browser attaches
+the cookie to both. The client passes `credentials` itself, so a `fetchImpl` wrapper that sets
+`credentials: "include"` is overridden. `onUnauthorized` fires when the cookie is refused (a
+`401`, or the socket closed `4401`); the Worker has already cleared it, on the `401` and on the
+socket's handshake alike. A socket opened from another origin is not refused: the cookie is
+ignored there and the socket is anonymous. Without `cookieSession` a token-less `401` is
+not treated as a refused session, since it is usually a handler's own answer (a wrong password
+on `login`); with it, such a handler `401` fires `onUnauthorized` too, as it does for a client
+holding a token, so sign users in through your own route rather than `call("login")`.
+
 > **Fronting pramen with a meta-framework?** Handlers are matched at the exact path
 > `POST /rpc/<handler>`. A framework that enforces trailing slashes (e.g. Astro's
 > `trailingSlash: 'always'`) **308-redirects** `/rpc/x` → `/rpc/x/`, and browsers **drop

@@ -28,6 +28,17 @@ there are no backward-compatibility guarantees yet.
   local dev. `makeWorker` now authenticates through the same function, so the two cannot drift.
   Docs: refreshing a cookie session goes through the Worker's fetch in-process, since
   `callPrivileged`'s identity cannot `refreshSession`.
+- **Opt-in cookie transport on `/rpc` and `/live` (`@pramen/server`, `@pramen/client`).** Set
+  `AUTH_COOKIE=__Host-pramen` and the Worker accepts the session from that HttpOnly cookie, so a
+  browser client keeps no token in script and `/live` needs no `?token=`. The cookie counts only
+  on a same-origin request, on every method: a cross-origin HTTP request with it is 403, and on a
+  WebSocket upgrade with a foreign `Origin` the cookie is ignored (the socket is anonymous). CORS
+  never sends `access-control-allow-credentials`; a bearer token still wins; an expired or revoked
+  cookie is answered 401 (a socket: closed 4401) with a `Set-Cookie` clearing it. On a deployed
+  host `AUTH_COOKIE` must be a `__Host-` name, or the Worker refuses to serve.
+  `@pramen/client` now always sends `credentials: "same-origin"` on `call()`, overriding a
+  `fetchImpl` wrapper that sets `credentials: "include"`; with the new `cookieSession: true` it
+  calls `onUnauthorized` for a refused cookie too. The local env sets `AUTH_COOKIE`.
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**

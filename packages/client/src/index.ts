@@ -8,6 +8,9 @@
 // `call` is HTTP (POST /rpc/<name>); `subscribe` is a multiplexed WebSocket
 // (/live) with auto-reconnect + re-subscribe. Browser WebSockets can't set
 // headers, so auth/tenant go in the query string (the Worker accepts both).
+// Cookie sessions (the Worker's opt-in `AUTH_COOKIE`): create the client WITHOUT a token
+// against the same origin; the browser attaches the HttpOnly cookie to `call` (credentials
+// "same-origin", never "include") and to the socket's upgrade, so no token is in script.
 
 export class PramenError extends Error {
   constructor(
@@ -46,8 +49,16 @@ export interface ClientOptions {
    * a rotated secret or key, or revoked (HTTP 401 `unauthorized`, or the live socket closed
    * with 4401). The client has already dropped the token, so later calls go out anonymous
    * (a sign-in call keeps working) and the live socket stays down until `setToken`. The one
-   * place to send the user back to sign-in, instead of one check per call and subscription. */
+   * place to send the user back to sign-in, instead of one check per call and subscription.
+   * With `cookieSession`, it also fires when no token was sent (the COOKIE was refused; the
+   * Worker clears it on a 401). */
   onUnauthorized?: () => void;
+  /** The session travels in an HttpOnly cookie (the Worker's `AUTH_COOKIE`), not a token: a 401
+   * `unauthorized` or a 4401 close on a token-less request then means the session is over, and
+   * calls `onUnauthorized`. Off by default, because without it a token-less 401 is a handler's
+   * own answer (a wrong password on `login`). With it on, such a handler 401 fires the callback
+   * too, as it already does for a client holding a token. */
+  cookieSession?: boolean;
 }
 
 export interface SubHandlers<T> {
@@ -126,9 +137,12 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
   // The close code the server sends a socket whose token is unusable (mirrors HTTP 401).
   const WS_CLOSE_UNAUTHORIZED = 4401;
 
-  /** The server refused `sent`. Drop it (unless the app has set another since) and tell the app. */
+  /** The server refused `sent`. Drop it (unless the app has set another since) and tell the app.
+   * With no token sent, it is the session cookie that was refused, but only a `cookieSession`
+   * client can know that: elsewhere a token-less 401 is a handler's own (a wrong password). */
   function tokenRefused(sent: string | undefined): void {
-    if (sent === undefined || token !== sent) return;
+    if (token !== sent) return;
+    if (sent === undefined && !opts.cookieSession) return;
     token = undefined;
     opts.onUnauthorized?.();
   }
@@ -141,6 +155,10 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
     if (d1Bookmark) headers["x-pramen-d1-bookmark"] = d1Bookmark;
     const res = await doFetch(`${baseUrl}/rpc/${name}`, {
       method: "POST",
+      // Pinned (it is fetch's default): a cookie session only ever rides a same-origin call.
+      // Never "include": the Worker refuses a cross-origin cookie and sends no
+      // allow-credentials, so it could only leak the cookie to a server that would honour it.
+      credentials: "same-origin",
       headers,
       body: JSON.stringify(input ?? {}),
     });
