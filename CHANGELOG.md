@@ -182,7 +182,8 @@ there are no backward-compatibility guarantees yet.
 ### Fixed
 
 - **A sent magic link no longer survives deactivation or deletion (`@pramen/auth`).**
-  `setUserActive(false)` and `deleteUser` delete the user's magic links, and
+  `setUserActive(false)` and `deleteUser` delete the user's magic links (invites included) and
+  password-reset tokens, and
   `loginWithMagicLink` refuses a link requested before the account's `credentialsChangedAt`.
   Before, a link already in the inbox signed in again once the account was reactivated (or a
   deleted account's tombstone revived), which long-lived invites made a real window.

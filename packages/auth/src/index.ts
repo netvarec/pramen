@@ -1303,10 +1303,10 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
 //    that token (and only it) through `isIdentityRevoked`.
 
 /** Drop every emailed sign-in credential for `username`: its magic links (a magic-link username
- * IS the address; sign-in links and invites alike) and its password-reset tokens. Called on deactivation and deletion: a link
- * mailed before either would otherwise work again if the account is reactivated inside the
- * link's TTL, and neither request handler revokes them for an inactive account any more (both
- * record nothing for one). Verify tokens are left alone: redeeming one only stamps the address
+ * IS the address; sign-in links and invites alike) and its password-reset tokens. Called on
+ * deactivation and deletion: a link mailed before either would otherwise work again if the
+ * account is reactivated inside the link's TTL, and neither request handler revokes them for an
+ * inactive account any more (both record nothing for one). Verify tokens are left alone: redeeming one only stamps the address
  * the row already holds as proven, and grants no session or password.
  * Each table exists only where the app spread its schema (`magicLinkSchema`,
  * `emailTokenSchema`), so they are probed first rather than failing a statement inside the

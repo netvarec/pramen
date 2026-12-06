@@ -440,8 +440,8 @@ log) for independent single-writer serialization and storage.
   sends a `"login"` link at `linkTtlSeconds`, never the days-long invite TTL.
   `inviteTtlSeconds` and `linkTtlSeconds` must be in (0, 30 days]. A deactivated/deleted account is refused by `inviteUser` (400).
   **Links die with the account**: `setUserActive(false)` and `deleteUser` delete the username's
-  `auth_magic_links` rows (`dropMagicLinks`, guarded by a `sqlite_master` lookup because the
-  table exists only with `magicLinkSchema`), and `loginWithMagicLink` refuses a link whose
+  `auth_magic_links` rows, invites included, and its `reset` tokens (`revokeEmailedLinks`, see
+  above), and `loginWithMagicLink` refuses a link whose
   `createdAt` is before the row's `credentialsChangedAt` (so a revived tombstone never honours a
   pre-deletion link, even one minted in a race with the delete).
 - OIDC login (`@pramen/auth`, opt-in): `createOidcAuth({ issuer, clientId, clientSecret?,
