@@ -30,14 +30,28 @@ async function setup() {
 
 describe("a password signup named after someone else's address is never adopted", () => {
   test("magic link: the victim's sign-in is refused, the squatter's password keeps only its own row", async () => {
-    const { h, magicLogin } = await setup();
+    const { h, sent, magic } = await setup();
+    // The link goes out while the address has no row; the squat lands before it is redeemed.
+    // (Requested AFTER the squat, no link is sent at all: see the next test.)
+    await h.run(magic.handlers.requestMagicLink, h.ctx(), { email: VICTIM });
     const squat = await h.run<{ token: string }>(authHandlers.signup, h.ctx(), { username: VICTIM, password: "attackerpw1" });
-    await expect(magicLogin(VICTIM)).rejects.toThrow(/without having confirmed it/);
+    await expect(h.run(magic.handlers.loginWithMagicLink, h.ctx(), { token: sent.at(-1)!.token })).rejects.toThrow(/without having confirmed it/);
     // Nothing about the row changed hands: no roles, no verified email written onto it.
     const row = await h.raw(VICTIM);
     expect(row?.email).toBeNull();
     expect(row?.emailVerified).toBeNull();
     expect(claims(squat.token).sub).toBe(VICTIM);
+  });
+
+  test("magic link: a squatted address is mailed nothing, so a signup cannot make the app mail the victim", async () => {
+    const { h, sent, magic } = await setup();
+    await h.run(authHandlers.signup, h.ctx(), { username: VICTIM, password: "attackerpw1" });
+    for (const signup of [true, false]) {
+      const m = signup ? magic : createMagicLinkAuth({ sendEmail: recorder(sent, "magic"), resendCooldownSeconds: 0, signup });
+      expect(await h.run<unknown>(m.handlers.requestMagicLink, h.ctx(), { email: VICTIM })).toEqual({ ok: true });
+    }
+    expect(sent).toHaveLength(0);
+    expect(h.enqueued).toHaveLength(0);
   });
 
   test("invite: refused, so an admin cannot grant the squatter roles through it", async () => {
