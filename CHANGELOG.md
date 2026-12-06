@@ -16,6 +16,23 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **`authenticateRequest` and session cookie helpers (`@pramen/server/worker`).** An app sharing
+  the Worker (an SSR site guarding its pages and images by cookie) can authenticate a request
+  exactly as `/rpc` does: `authenticateRequest(request, env, { cookie?, sameOriginOnly? })` →
+  `{ identity, rejected, revoked, via, reason? }`, with the env-selected strategy (HS256/JWKS,
+  aud/iss/requireExp), system-role stripping and the denylist/not-before check. A cookie on an
+  unsafe method or a WebSocket upgrade must be same-origin (`reason: "cross_origin"` otherwise).
+  It throws where the Worker refuses to serve, and when a verified token arrives without a `KV`
+  binding (revocation can't be checked). `sessionCookie(token, { request, env })` /
+  `clearSessionCookie({ request, env })` (`env` required, so the name always matches what
+  `authenticateRequest` reads under `PRAMEN_DEV_ALLOW_LAN`; a non-JWT value or a non-finite
+  `maxAge` throws) build `__Host-pramen` (HttpOnly, Secure, Path=/,
+  SameSite=Lax, Max-Age from the token's `exp`), without `Secure` and the prefix on plain-http
+  local dev. `makeWorker` now authenticates through the same function, so the two cannot drift.
+  The Durable Object detects a WebSocket upgrade with the same case-insensitive
+  `isWebSocketUpgrade`. Docs: refreshing a cookie session goes through the Worker's fetch
+  in-process (on `main`, where the session was minted), since `callPrivileged`'s identity cannot `refreshSession`.
+
 - **Invite-only magic links: `createMagicLinkAuth({ signup: false })` (`@pramen/auth`).**
   `requestMagicLink` records and sends nothing unless an active account already exists under
   the address (still answering `{ ok: true }`), the send task checks again right before it
@@ -118,6 +135,11 @@ there are no backward-compatibility guarantees yet.
 
 ### Fixed
 
+- **A JWKS key fetch can no longer wedge an isolate (`@pramen/server`).** `JwksStrategy` is
+  shared isolate-wide, and a key fetch started by a request whose client disconnected never
+  settles (#51). Other requests now wait for it at most `JWKS_FETCH_STALE_MS` (10 s) and then
+  fetch the keys themselves; before, every later JWKS verification in the isolate hung until a
+  redeploy. Covers the OIDC ID-token verifier too.
 - **A media overview follows uploads and the server's counts (`@pramen/cms-editor`).** Closing
   the `mediaUpload` slot now bumps `revision` (it only reloaded the grid), and the overview is
   remounted when `count` arrives with the capabilities, so a direct load of Media shows numbers.
@@ -180,6 +202,11 @@ there are no backward-compatibility guarantees yet.
   app reconcilers. New env flag `PRAMEN_FULL_BOOT=true` forces the full boot. The trade: the
   fingerprint does not see hand edits to data or the migration ledger; force a full boot after
   one, and after rolling back across this release and forward again.
+
+### Removed
+
+- `authenticate` and `resolveIdentity` (`packages/server/src/auth.ts`, not exported from the
+  package): superseded by `authenticateRequest` / `verifySession`.
 
 ### Added
 

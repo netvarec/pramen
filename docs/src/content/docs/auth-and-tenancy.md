@@ -522,8 +522,7 @@ softer: it lands on the user's next `refreshSession` (or login). Both are covere
 [Sessions & revocation](#sessions-revocation).
 
 **Custom table.** `createUserHandlers({ table })` points the same handlers at your own
-`auth_users`-shaped table, e.g. one with an extra `tenants` column for multi-tenant
-accounts. Pair it with `authPolicies({ table, prefix, adminReadFields, adminWriteFields })`
+`auth_users`-shaped table, e.g. one with an extra `department` column. Pair it with `authPolicies({ table, prefix, adminReadFields, adminWriteFields })`
 to give the instance unique policy names and to expose/permit the extra columns:
 
 ```ts
@@ -531,14 +530,15 @@ const accounts = createUserHandlers({ table: "org_accounts" });
 const policies = authPolicies({
   table: "org_accounts",
   prefix: "org",
-  adminReadFields: ["username", "roles", "email", "active", "tenants", "createdAt"],
-  adminWriteFields: ["roles", "email", "active", "tenants"],
+  adminReadFields: ["username", "roles", "email", "active", "department", "createdAt"],
+  adminWriteFields: ["roles", "email", "active", "department"],
 });
 ```
 
 The table must have a `username` PK (and, for `changeEmail`/`changePassword`,
 `email`/`passwordHash` columns); extra columns are ignored by the built-ins and
-managed by your own handlers.
+managed by your own handlers. Nothing copies an extra column into the session token, so one
+cannot grant tenant access (see [Tenancy](#tenancy)).
 
 ## Sessions & revocation
 
@@ -546,6 +546,9 @@ Tokens are **stateless**: roles and `active` are baked in at login, and the Work
 no per-request database lookup. That is what keeps the core verify-only and reads
 cheap, but it means a token outlives a change to the account behind it. pramen closes
 that gap four ways, still with no session store.
+
+The same verification and revocation apply to a session carried in a cookie by an app that
+embeds pramen: see [Server-rendered apps and cookies](#server-rendered-apps-and-cookies).
 
 ### Silent refresh
 
@@ -689,6 +692,120 @@ socket receives an `unauthorized` error frame, is closed with **4401**, and stop
 receiving subscription pushes. The client should re-authenticate and reconnect
 (`@pramen/client`'s `setToken` does this for you). See [Live Queries](/docs/live-queries).
 
+## Server-rendered apps and cookies
+
+An app that shares the Worker with pramen (an Astro SSR site that exports `PramenDO` and calls
+`callPrivileged`, say) often has to guard its own HTML pages and images, which a browser
+requests by navigation: no script runs to add an `Authorization` header, so the session has to
+travel in a cookie. Authenticate those requests with the function the Worker itself uses, never
+a copy:
+
+```ts
+import { authenticateRequest, isSameOrigin, sessionCookie, clearSessionCookie, DEFAULT_SESSION_COOKIE } from "@pramen/server/worker";
+
+const auth = await authenticateRequest(request, env, { cookie: DEFAULT_SESSION_COOKIE });
+// auth: { identity, rejected, revoked, via: "bearer" | "cookie" | null, reason? }
+if (auth.revoked || auth.reason === "invalid") {
+  // the session is over: say so, and drop the dead cookie, but only if the COOKIE was the
+  // credential: a bad Authorization header says nothing about a working cookie session
+  const headers = auth.via === "cookie" ? { "set-cookie": clearSessionCookie({ request, env }) } : undefined;
+  return new Response("signed out", { status: 401, headers });
+}
+if (auth.reason === "cross_origin") return new Response("forbidden", { status: 403 }); // do NOT clear
+if (!auth.identity) return redirectToSignIn();
+```
+
+`authenticateRequest(request, env, { cookie?, sameOriginOnly? })` is exactly the Worker's
+verification: the strategy env selects (HS256 over `AUTH_SECRET`, or JWKS with
+`AUTH_AUDIENCE`/`AUTH_ISSUER`, plus `AUTH_REQUIRE_EXP`), the same claim mapping (system `__`
+roles are stripped, `iat`/`exp` and custom claims carried), and the same revocation check
+(denylist and not-before). `identity` is null whenever `rejected` or `revoked` is set, so code
+that reads only `identity` still fails closed. An `Authorization: Bearer` header wins over the
+cookie, and a bearer that does not verify is rejected, not retried as the cookie. It throws
+where the Worker refuses to serve (dev-only secrets on a non-local host, JWKS without audience
+and issuer), so the app's pages cannot accept tokens its API would refuse. The error message
+names the hostname and the offending settings: catch it, log it, and answer a generic `500`
+instead of showing it. The Worker's own fetch goes through the same function, so the two cannot
+drift. `request.url` must be the URL the browser used (what Cloudflare hands a Worker): the
+origin check and the local-dev cookie rules below read it.
+
+**CSRF.** A browser attaches a cookie by itself, so a cookie session needs proof the request
+came from your own pages. On any method other than GET/HEAD/OPTIONS, and on a WebSocket
+upgrade, a cookie counts only when the request is same-origin: `Sec-Fetch-Site: same-origin`, or
+an `Origin` equal to the request's origin (for an upgrade, the `Origin`). Anything else is
+`rejected` with `reason: "cross_origin"`. Answer that 403 and leave the cookie alone; clearing it
+would let any site sign your users out. `sameOriginOnly: true` applies the check to every method,
+for routes where a GET changes something. Keep GET handlers free of side effects: `SameSite=Lax`
+still sends the cookie on a top-level navigation from another site (which is what makes a link
+to a members-only page arrive signed in). `isSameOrigin(request)` is exported for your own
+state-changing routes. Plain-http LAN dev (a phone on `http://192.168…`) is not a secure
+context, so browsers send no `Sec-Fetch-Site` there; a POST still carries `Origin`, but anything
+without it reads as cross-origin and is refused. That fails closed; test cookie flows on
+`localhost` or https.
+
+**Setting and clearing the cookie.** `sessionCookie(token, { request, env, name?, maxAge? })` returns
+a `Set-Cookie` value: `HttpOnly` (no script can read it), `Secure`, `Path=/`, `SameSite=Lax`,
+named `__Host-pramen` by default (the `__Host-` prefix stops a sibling subdomain from planting or
+shadowing it). `Max-Age` defaults to the token's remaining lifetime, so the cookie never outlives
+the session. On plain http to a local host it drops `Secure` and the `__Host-` prefix, which a
+browser would refuse there. "Local" means what it means for the deployment guard: a loopback
+host, and a private-network one (`10.x`, `192.168.x`, `*.local`…) only with
+`PRAMEN_DEV_ALLOW_LAN=true`. That is why `env` is required: `authenticateRequest` reads the
+cookie with the env it is given, and a setter judging without it would name the cookie
+differently on a LAN dev host. On any other host it keeps both, so plain-http production gets no
+session rather than one sent in the clear. The name therefore depends on the request:
+`clearSessionCookie({ request, env })` and `sessionCookieName(name, request, env)` resolve it the
+same way, and `authenticateRequest` reads it the same way. A non-finite `maxAge` (say
+`Number(env.UNSET)`) throws rather than printing `Max-Age=NaN`, which browsers ignore.
+
+Keep a `__Host-` name if you pick your own. When a request carries two cookies of the same name,
+the first one wins, and only the `__Host-` prefix guarantees it is yours: a browser refuses a
+`__Host-` cookie with a `Domain` or a `Path` other than `/`. Under a plain name a sibling
+subdomain can set the same name with `Domain=<your parent domain>` and a longer `Path`, which the
+browser sends first, signing your user in as the attacker.
+
+The route that sets the cookie is yours (the Worker never sets one on `login`). Guard it like
+any state change, and verify the token before storing it:
+
+```ts
+// POST /session  { token }  (from login, a magic link, the OIDC fragment…)
+if (!isSameOrigin(request)) return new Response("forbidden", { status: 403 }); // no login CSRF
+const { token } = await request.json();
+const auth = await authenticateRequest(new Request(request.url, { headers: { authorization: `Bearer ${token}` } }), env);
+if (!auth.identity) return new Response("invalid session", { status: 401 });
+return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(token, { request, env }) } });
+```
+
+**Refreshing a cookie session.** `callPrivileged` cannot do it: its synthetic identity has no
+`iat`, and `refreshSession` refuses a token that cannot prove it postdates the account's last
+credential change. Call the Worker's own fetch in-process instead, with the cookie's token as a
+Bearer, on the incoming request's origin (a made-up host would trip the dev-secret guard
+locally), and store the new token. Send no `X-Pramen-Tenant`: `refreshSession` re-reads the
+user from the users table of the tenant it runs on, and a `@pramen/auth` session is minted on
+`main` (an anonymous caller may reach no other tenant, so that is where login happens). Pointing
+the refresh at another tenant would look the user up in THAT tenant's table: a 401, or the roles
+of a same-named user there:
+
+```ts
+const pramen = createPramen(app); // the same instance whose PramenDO you export
+const res = await pramen.fetch(
+  new Request(new URL("/rpc/refreshSession", request.url), {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokenFromCookie}`, "content-type": "application/json" },
+    body: "{}",
+  }),
+  env,
+  ctx,
+);
+const body = await res.json();
+if (body.ok) headers.append("set-cookie", sessionCookie(body.result.token, { request, env }));
+```
+
+This is an in-process call: nothing needs to route `/rpc` to pramen publicly. It runs the
+ordinary `/rpc` path with the user's real identity, so refresh still refuses a deactivated
+account or a token older than a password reset. Refresh at about half the TTL, as for a bearer
+client.
+
 ## Tenancy
 
 Each tenant is a Durable Object addressed by the `X-Pramen-Tenant` header (default
@@ -697,8 +814,11 @@ registry on its first touch; admins can list them at `GET /tenants`.
 
 Before reaching the DO, the Worker **authorizes the tenant** against the caller
 (`authorizeTenant` in `src/auth.ts`): by default admins may access any tenant, and
-everyone else only the tenants listed in their `tenants` claim. Customize this for
-your tenancy model (e.g. `tenant === identity.org`).
+everyone else only the tenants listed in their `tenants` claim. `@pramen/auth` never puts a
+`tenants` claim in the sessions it mints (login, magic link, OIDC, refresh), so with the
+built-in login a non-admin reaches `main` only; a `tenants` claim has to come from a token you
+sign yourself or from your IdP (verify-only, `JWKS_URL`). Customize this for your tenancy model
+(e.g. `tenant === identity.org`).
 
 ## Point-in-time recovery
 

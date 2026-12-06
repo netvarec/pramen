@@ -4,7 +4,8 @@
 // endpoints (/tenants, /admin/recover, /admin/schema). createPramen() pairs the
 // returned fetch with the matching DO class; a consumer just re-exports both.
 
-import { authenticate, authorizeTenant, HmacStrategy, isAdmin, JwksStrategy, type VerifyOptions, type VerifyStrategy } from "./auth";
+import { authorizeTenant, isAdmin } from "./auth";
+import { authenticateRequest, isWebSocketUpgrade, misconfiguration } from "./request-auth";
 import { dispatch, tasksFacade, bindTasks } from "./runtime/dispatch";
 import type { BootstrapFn, EnvBag } from "./sdk/handlers";
 import type { JsonValue } from "./sdk/infer";
@@ -20,8 +21,7 @@ import { compileAcl } from "./runtime/acl";
 import { Db } from "./runtime/db";
 import { D1Driver, type D1SessionStart, type Driver } from "./runtime/driver";
 import { BadRequest, Forbidden, toResponse } from "./runtime/errors";
-import { Kv, isIdentityRevoked } from "./runtime/kv";
-import { DEV_FILES_SECRET, DEV_SECRET } from "./runtime/dev-token";
+import { Kv } from "./runtime/kv";
 import { listDOs, partitionDoName } from "./runtime/registry";
 import { createFiles, handleFileRequest, handleMediaRequest, R2Adapter } from "./runtime/storage";
 import type { Identity } from "./sdk/acl";
@@ -138,71 +138,9 @@ const requestUsesD1 = (request: Request, env: Env, isLive: boolean): boolean =>
     allowHeader: env.PRAMEN_STORE_HEADER === "allow",
   });
 
-/** Is `hostname` (a URL's, so IPv6 keeps its brackets) a loopback name: `localhost`,
- * `*.localhost`, 127.0.0.0/8 or `[::1]`? With `lan`, also the private network names a phone on
- * the same network would use (10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10,
- * `*.local`, 0.0.0.0). That is an explicit opt-in (`PRAMEN_DEV_ALLOW_LAN=true`), never the
- * default: a host the request names is no proof of where the Worker runs, and a staging box on
- * a private network serving the published dev secrets is exactly what the refusal is for. A
- * tunnel's public hostname is never local, opt-in or not. */
-export function isLocalHost(hostname: string, opts: { lan?: boolean } = {}): boolean {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h.endsWith(".localhost") || h === "[::1]") return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (v4 && Number(v4[1]) === 127) return true;
-  if (!opts.lan) return false;
-  if (h.endsWith(".local") || h === "0.0.0.0") return true;
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
-  }
-  if (h.startsWith("[") && h.endsWith("]")) {
-    const v6 = h.slice(1, -1);
-    return /^f[cd][0-9a-f]{0,2}:/.test(v6) || /^fe[89ab][0-9a-f]?:/.test(v6); // unique-local, link-local
-  }
-  return false;
-}
-
-/** A deployment configuration the Worker must refuse to serve, as the log message, or
- * null when it is fine. Checked first on every request, because a Worker has no startup
- * hook that sees `env`: answering 500 to everything is the closest thing to refusing to
- * start, and unlike a per-feature check it cannot be routed around.
- *
- *  - Dev-only values on a NON-LOCAL host: `PRAMEN_DEV_SEED=true` (a known admin
- *    credential), `AUTH_SECRET` equal to the published DEV_SECRET (anyone can forge an
- *    admin token; under JWKS_URL it still signs file urls, CMS preview links and OIDC
- *    sessions wherever no dedicated secret is set), or `FILES_SECRET` equal to the
- *    published dev files secret (anyone can sign file urls). The request host is the
- *    signal, NOT a var such as APP_URL: the failure this guards against is the whole
- *    local vars block reaching a deployment, `APP_URL=http://localhost:…` included, so a
- *    var-based gate would pass in exactly the vulnerable deployment. Cloudflare routing
- *    sets the host, and a deployed route is never `localhost`.
- *  - `JWKS_URL` without both `AUTH_AUDIENCE` and `AUTH_ISSUER`, on any host: a key set
- *    alone accepts a token the same IdP minted for another client or directory, and its
- *    `roles` claim becomes authority here. Exported for tests. */
-export function misconfiguration(env: Env, hostname: string): string | null {
-  if (env.JWKS_URL && (!env.AUTH_AUDIENCE || !env.AUTH_ISSUER)) {
-    return "JWKS_URL is set without AUTH_AUDIENCE and AUTH_ISSUER. Set both, so only tokens issued for this service are accepted.";
-  }
-  if (isLocalHost(hostname, { lan: env.PRAMEN_DEV_ALLOW_LAN === "true" })) return null;
-  const dev = [
-    { hit: env.PRAMEN_DEV_SEED === "true", what: "PRAMEN_DEV_SEED=true", fix: "PRAMEN_DEV_SEED=false" },
-    { hit: env.AUTH_SECRET === DEV_SECRET, what: "AUTH_SECRET is the published dev secret", fix: "AUTH_SECRET" },
-    { hit: env.FILES_SECRET === DEV_FILES_SECRET, what: "FILES_SECRET is the published dev secret", fix: "FILES_SECRET" },
-  ].filter((d) => d.hit);
-  if (dev.length === 0) return null;
-  // The second remedy is for a Worker called through a service binding in local dev: the
-  // caller names the host (`https://cms/…`), and it names the same one on a deployment, so it
-  // can never count as local (#92). No host test tells the two cases apart, so both are said.
-  // The same reason makes a binding URL that names a localhost host a bypass: the caller
-  // would send it on a deployment too, so the message rules that "fix" out explicitly.
-  return (
-    `dev-only configuration on non-local host '${hostname}': ${dev.map((d) => d.what).join(", ")}. ` +
-    `If the local env's vars reached a deployment: pass a non-local --env to oblaka and set real secrets on the deployed script. ` +
-    `If this is local dev behind a service binding: set ${dev.map((d) => d.fix).join(", ")} in this Worker's .dev.vars (never deployed), secrets as fresh random values, ` +
-    `and never point the binding at a localhost name to get past this check: the deployed caller would send it too.`
-  );
-}
+// The deployment guard lives with request authentication (both the Worker and an embedding
+// app's `authenticateRequest` apply it); re-exported here, where it has always been imported from.
+export { isLocalHost, misconfiguration } from "./request-auth";
 
 /** How long the D1 boot may go without completing a statement before an awaiter treats it
  * as orphaned and starts its own (GitHub #51). 30 s is the platform's `waitUntil` cap after
@@ -339,26 +277,6 @@ export async function callPrivileged(env: Env, opts: PrivilegedCallOpts): Promis
 /** Build the Worker fetch handler for an app. State (the JWKS cache, the D1
  * compiled-ACL + one-time migration) is per-app, held in this closure. */
 export function makeWorker(app: PramenApp) {
-  // JwksStrategy caches fetched public keys, so keep one instance per isolate (keyed
-  // by URL) rather than rebuilding it per request. HmacStrategy is stateless.
-  let jwks: JwksStrategy | undefined;
-  // Claim validation from env, threaded into whichever strategy the deployment uses.
-  // Optional for HS256; with JWKS_URL, `misconfiguration` has already refused to serve
-  // unless audience AND issuer are set, so a JwksStrategy built here always checks both.
-  const verifyOptsFor = (env: Env): VerifyOptions => ({
-    requireExp: env.AUTH_REQUIRE_EXP === "true",
-    audience: env.AUTH_AUDIENCE || undefined,
-    issuer: env.AUTH_ISSUER || undefined,
-  });
-  const strategyFor = (env: Env): VerifyStrategy => {
-    const opts = verifyOptsFor(env);
-    if (env.JWKS_URL) {
-      if (!jwks || jwks.url !== env.JWKS_URL) jwks = new JwksStrategy(env.JWKS_URL, undefined, opts);
-      return jwks;
-    }
-    return new HmacStrategy(env.AUTH_SECRET, opts);
-  };
-
   // ACL is compiled once per isolate; the Worker's D1 path reuses it (the DO compiles
   // its own). Schema migration over D1 runs once per isolate (and short-circuits on a
   // stored schema hash thereafter); a failed run is not cached.
@@ -693,7 +611,8 @@ export function makeWorker(app: PramenApp) {
       return new Response(null, { status: 204, headers: cors });
     }
 
-    const isWs = request.headers.get("Upgrade") === "websocket";
+    // Case-insensitive, and the same test authenticateRequest applies its Origin rule on.
+    const isWs = isWebSocketUpgrade(request);
 
     // Browser WebSockets can't set headers, so /live accepts the bearer token and
     // tenant via the query string; fold them into headers for the rest of the flow.
@@ -711,7 +630,9 @@ export function makeWorker(app: PramenApp) {
       req = new Request(request, { headers: h });
     }
 
-    const { identity, rejected } = await authenticate(req, strategyFor(env));
+    // The same function an embedding app calls for its own routes (`authenticateRequest`):
+    // strategy from env, `toIdentity`, revocation. One implementation, so they cannot drift.
+    const { identity, rejected, revoked } = await authenticateRequest(req, env);
 
     // A bearer token that was SENT and did not verify (expired, forged, a rotated secret or
     // key) fails closed, like a revoked one below: serving it as anonymous answered "your
@@ -730,7 +651,7 @@ export function makeWorker(app: PramenApp) {
     // reset): a token whose `iat` predates it is revoked, a newer one is not. An open
     // socket is re-checked by the DO per frame and before each push.
     // Synthetic identities (callPrivileged) never pass through here, so they're unaffected.
-    if (await isIdentityRevoked(new Kv(env.KV), identity)) {
+    if (revoked) {
       return withCors(json({ ok: false, error: "session revoked", code: "unauthorized" }, 401), cors);
     }
 

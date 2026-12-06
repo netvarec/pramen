@@ -30,6 +30,7 @@ import { DoSqliteDriver, type Driver } from "./runtime/driver";
 import { BadRequest, Unauthorized, toResponse, toWsError } from "./runtime/errors";
 import { Kv, isIdentityRevoked } from "./runtime/kv";
 import { registryKey } from "./runtime/registry";
+import { isWebSocketUpgrade } from "./request-auth";
 import { DEFAULT_PARTITION } from "./sdk/schema";
 import { createFiles, R2Adapter, type Files } from "./runtime/storage";
 import type { Identity } from "./sdk/acl";
@@ -277,7 +278,9 @@ export class PramenDOBase extends DurableObject<DoEnv> {
 
     const identity = this.identityOf(request);
 
-    if (request.headers.get("Upgrade") === "websocket") {
+    // The same test the Worker applies at /live (case-insensitive), so a socket the Worker
+    // forwarded is never mistaken here for an RPC call.
+    if (isWebSocketUpgrade(request)) {
       // A D1 deployment keeps its data, and its users, in D1, so a socket here would be a
       // second store nobody runs: its own empty users table, handlers callable over `call`
       // frames. The Worker refuses /live there already; this holds even if a future route

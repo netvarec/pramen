@@ -203,6 +203,11 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       header is stripped unless a token verified, so a validly-signed JWT is the only path to an
       identity (`auth.ts`). Next: RS256/EdDSA + JWKS (asymmetric, key rotation), a localized change
       to verifyJwt.
+- [x] One request authentication (`authenticateRequest`, `request-auth.ts`): the Worker and an app
+      embedding it (SSR pages/images guarded by a session cookie) share the strategy selection,
+      `toIdentity` (system roles stripped) and the revocation check, so they cannot drift. A cookie
+      is opt-in, CSRF-checked (same-origin on unsafe methods and WS upgrades) and set/cleared by
+      `sessionCookie`/`clearSessionCookie` (`__Host-`, HttpOnly, Secure, SameSite=Lax).
 - [x] Reactivity: live queries over Hibernatable WebSockets on the DO. Subscriptions
       declare a table-level read-set (tracked in `runtime/db.ts`); a committed
       mutation re-runs only the subscriptions whose read-set intersects its writes.
@@ -418,7 +423,7 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       account so a refresh can't launder a revoked session. **KV denylist** for hard revocation:
       `setUserActive(false)`/`deleteUser` write `authDenied:<username>` (self-expiring at the session TTL,
       lifted on reactivation since the key is username-scoped), checked in the Worker right after
-      `resolveIdentity` (before the DO *and* D1 paths) and failed CLOSED (401, not a downgrade to
+      the token verifies (`authenticateRequest`, before the DO *and* D1 paths) and failed CLOSED (401, not a downgrade to
       anonymous), so it covers HTTP and the WS upgrade. `denySession`/`allowSession`/`isSessionDenied` are
       exported from `@pramen/server` for app-driven revocation. A live **WebSocket re-checks the token's
       `exp` per message** (identity is fixed at upgrade, so a hibernating socket would otherwise outlive its
