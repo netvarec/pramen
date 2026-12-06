@@ -4,7 +4,8 @@
 // endpoints (/tenants, /admin/recover, /admin/schema). createPramen() pairs the
 // returned fetch with the matching DO class; a consumer just re-exports both.
 
-import { authenticate, authorizeTenant, HmacStrategy, isAdmin, JwksStrategy, type VerifyOptions, type VerifyStrategy } from "./auth";
+import { authorizeTenant, isAdmin, verifySession } from "./auth";
+import { authenticateRequest, clearSessionCookie, isWebSocketUpgrade, misconfiguration, sessionCookie, strategyFor } from "./request-auth";
 import { dispatch, tasksFacade, bindTasks } from "./runtime/dispatch";
 import type { BootstrapFn, EnvBag } from "./sdk/handlers";
 import type { JsonValue } from "./sdk/infer";
@@ -20,8 +21,7 @@ import { compileAcl } from "./runtime/acl";
 import { Db } from "./runtime/db";
 import { D1Driver, type D1SessionStart, type Driver } from "./runtime/driver";
 import { BadRequest, Forbidden, toResponse } from "./runtime/errors";
-import { Kv, isIdentityRevoked } from "./runtime/kv";
-import { DEV_FILES_SECRET, DEV_SECRET } from "./runtime/dev-token";
+import { Kv } from "./runtime/kv";
 import { listDOs, partitionDoName } from "./runtime/registry";
 import { createFiles, handleFileRequest, handleMediaRequest, R2Adapter } from "./runtime/storage";
 import type { Identity } from "./sdk/acl";
@@ -69,8 +69,24 @@ export interface Env {
   FILES_SECRET?: string;
   /** Optional CORS allowlist for /rpc + /live: comma-separated origins, or `*`.
    * Unset = no CORS headers (same-origin only). Lets a browser client call a
-   * cross-origin Worker directly (e.g. a separate dev port). */
+   * cross-origin Worker directly (e.g. a separate dev port). Credentials are never allowed
+   * cross-origin: a cross-origin caller authenticates with a bearer token, and a session
+   * cookie (`AUTH_COOKIE`) counts only on a same-origin request. */
   CORS_ORIGINS?: string;
+  /** Opt-in cookie transport: the name of a session cookie (e.g. `__Host-pramen`, set by the
+   * app with `sessionCookie`) that /rpc and /live accept in place of a bearer token, so a
+   * browser client need not keep its token where script can read it. Honoured ONLY on a
+   * same-origin request (`Sec-Fetch-Site: same-origin` or a matching `Origin`; a WebSocket
+   * upgrade needs a matching `Origin`), on every method, since a GET can reach a handler. A
+   * cookie from anywhere else is refused on HTTP (403) and ignored on a /live upgrade (the
+   * socket is anonymous). A bearer token still wins. An unusable cookie (expired, forged,
+   * revoked) is answered 401 (a socket: closed 4401, reason ending ` (cookie cleared)`) with a
+   * `Set-Cookie` that clears it, because script cannot remove an HttpOnly cookie. Read on /rpc
+   * and /live only (every other path is bearer-only). A handler declared `issuesSession`
+   * re-sets it to the replacement token it returns. It must be a valid cookie name, and on a
+   * non-local host a `__Host-` name, else the Worker refuses to serve (`misconfiguration`).
+   * Unset: cookies ignored. */
+  AUTH_COOKIE?: string;
   /** "true" to apply destructive schema migrations on the D1 path. Off by default. */
   PRAMEN_ALLOW_DESTRUCTIVE?: string;
   /** "true" ignores a matching boot fingerprint and runs the full boot (#100): the escape hatch
@@ -138,71 +154,9 @@ const requestUsesD1 = (request: Request, env: Env, isLive: boolean): boolean =>
     allowHeader: env.PRAMEN_STORE_HEADER === "allow",
   });
 
-/** Is `hostname` (a URL's, so IPv6 keeps its brackets) a loopback name: `localhost`,
- * `*.localhost`, 127.0.0.0/8 or `[::1]`? With `lan`, also the private network names a phone on
- * the same network would use (10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10,
- * `*.local`, 0.0.0.0). That is an explicit opt-in (`PRAMEN_DEV_ALLOW_LAN=true`), never the
- * default: a host the request names is no proof of where the Worker runs, and a staging box on
- * a private network serving the published dev secrets is exactly what the refusal is for. A
- * tunnel's public hostname is never local, opt-in or not. */
-export function isLocalHost(hostname: string, opts: { lan?: boolean } = {}): boolean {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h.endsWith(".localhost") || h === "[::1]") return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (v4 && Number(v4[1]) === 127) return true;
-  if (!opts.lan) return false;
-  if (h.endsWith(".local") || h === "0.0.0.0") return true;
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
-  }
-  if (h.startsWith("[") && h.endsWith("]")) {
-    const v6 = h.slice(1, -1);
-    return /^f[cd][0-9a-f]{0,2}:/.test(v6) || /^fe[89ab][0-9a-f]?:/.test(v6); // unique-local, link-local
-  }
-  return false;
-}
-
-/** A deployment configuration the Worker must refuse to serve, as the log message, or
- * null when it is fine. Checked first on every request, because a Worker has no startup
- * hook that sees `env`: answering 500 to everything is the closest thing to refusing to
- * start, and unlike a per-feature check it cannot be routed around.
- *
- *  - Dev-only values on a NON-LOCAL host: `PRAMEN_DEV_SEED=true` (a known admin
- *    credential), `AUTH_SECRET` equal to the published DEV_SECRET (anyone can forge an
- *    admin token; under JWKS_URL it still signs file urls, CMS preview links and OIDC
- *    sessions wherever no dedicated secret is set), or `FILES_SECRET` equal to the
- *    published dev files secret (anyone can sign file urls). The request host is the
- *    signal, NOT a var such as APP_URL: the failure this guards against is the whole
- *    local vars block reaching a deployment, `APP_URL=http://localhost:…` included, so a
- *    var-based gate would pass in exactly the vulnerable deployment. Cloudflare routing
- *    sets the host, and a deployed route is never `localhost`.
- *  - `JWKS_URL` without both `AUTH_AUDIENCE` and `AUTH_ISSUER`, on any host: a key set
- *    alone accepts a token the same IdP minted for another client or directory, and its
- *    `roles` claim becomes authority here. Exported for tests. */
-export function misconfiguration(env: Env, hostname: string): string | null {
-  if (env.JWKS_URL && (!env.AUTH_AUDIENCE || !env.AUTH_ISSUER)) {
-    return "JWKS_URL is set without AUTH_AUDIENCE and AUTH_ISSUER. Set both, so only tokens issued for this service are accepted.";
-  }
-  if (isLocalHost(hostname, { lan: env.PRAMEN_DEV_ALLOW_LAN === "true" })) return null;
-  const dev = [
-    { hit: env.PRAMEN_DEV_SEED === "true", what: "PRAMEN_DEV_SEED=true", fix: "PRAMEN_DEV_SEED=false" },
-    { hit: env.AUTH_SECRET === DEV_SECRET, what: "AUTH_SECRET is the published dev secret", fix: "AUTH_SECRET" },
-    { hit: env.FILES_SECRET === DEV_FILES_SECRET, what: "FILES_SECRET is the published dev secret", fix: "FILES_SECRET" },
-  ].filter((d) => d.hit);
-  if (dev.length === 0) return null;
-  // The second remedy is for a Worker called through a service binding in local dev: the
-  // caller names the host (`https://cms/…`), and it names the same one on a deployment, so it
-  // can never count as local (#92). No host test tells the two cases apart, so both are said.
-  // The same reason makes a binding URL that names a localhost host a bypass: the caller
-  // would send it on a deployment too, so the message rules that "fix" out explicitly.
-  return (
-    `dev-only configuration on non-local host '${hostname}': ${dev.map((d) => d.what).join(", ")}. ` +
-    `If the local env's vars reached a deployment: pass a non-local --env to oblaka and set real secrets on the deployed script. ` +
-    `If this is local dev behind a service binding: set ${dev.map((d) => d.fix).join(", ")} in this Worker's .dev.vars (never deployed), secrets as fresh random values, ` +
-    `and never point the binding at a localhost name to get past this check: the deployed caller would send it too.`
-  );
-}
+// The deployment guard lives with request authentication (both the Worker and an embedding
+// app's `authenticateRequest` apply it); re-exported here, where it has always been imported from.
+export { isLocalHost, misconfiguration } from "./request-auth";
 
 /** How long the D1 boot may go without completing a statement before an awaiter treats it
  * as orphaned and starts its own (GitHub #51). 30 s is the platform's `waitUntil` cap after
@@ -232,8 +186,11 @@ const forbidden = (what: string) => json({ ok: false, error: `access denied: ${w
 const badRequest = (msg: string) => json({ ok: false, error: msg, code: "bad_request" }, 400);
 
 /** CORS response headers for an allowed origin, or `{}` when CORS is off / the
- * origin isn't allowlisted. Authorization is a request header, never a cookie, so
- * `*` is safe (no credentials mode). */
+ * origin isn't allowlisted. A cross-origin caller authenticates with the Authorization
+ * header, so `*` is safe: `access-control-allow-credentials` is NEVER sent, and a session
+ * cookie (`AUTH_COOKIE`) only counts on a same-origin request anyway (`authenticateRequest`
+ * with `sameOriginOnly`). Never add credentials here: with them, an allowlisted origin's page
+ * could read responses made with the user's cookie. */
 function corsHeaders(origin: string | null, env: Env): Record<string, string> {
   if (!origin || !env.CORS_ORIGINS) return {};
   const allow = env.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean);
@@ -252,23 +209,41 @@ function corsHeaders(origin: string | null, env: Env): Record<string, string> {
   };
 }
 
-/** Return a copy of `res` with the CORS headers merged in (no-op if none). */
 /** WebSocket close code for an unusable token, mirroring HTTP 401 (the DO closes an expired
  * socket with the same code). */
 const WS_CLOSE_UNAUTHORIZED = 4401;
 
+/** Appended to a 4401 close reason when the handshake also cleared the session cookie. It tells
+ * the client WHO closed: the Worker refusing the cookie at the upgrade (the cookie is now gone,
+ * so a cookie-session client's session is over, and a token-less client that never meant to
+ * use the cookie may reconnect anonymously) versus the DO closing an open socket mid-session
+ * (the cookie may have been rotated since, by `changePassword`, so a reconnect is worth one try).
+ * Mirrored in `@pramen/client`, which has no server dependency. */
+const COOKIE_CLEARED_REASON = " (cookie cleared)";
+
+/** Response header set (to "1") beside a rotating `Set-Cookie` (`issuesSession`). Script cannot
+ * see an HttpOnly cookie change, so this is how `@pramen/client` learns the cookie now holds a
+ * new token: it reconnects its socket under it, and only a socket closed 4401 after such a
+ * rotation is worth a reconnect (otherwise a cookie that expired or was cleared by another tab
+ * would come back as a silently ANONYMOUS socket). Mirrored in the client. */
+const SESSION_ROTATED_HEADER = "x-pramen-session-rotated";
+
 /** The answer to a bearer token that did not verify. A browser cannot read the status of a
  * refused WebSocket upgrade (it sees only a failed connection, which a client retries), so a
  * `/live` upgrade is accepted and closed at once with 4401, a code the client can act on. */
-function unauthorizedToken(isWs: boolean): Response {
-  const error = "invalid or expired token";
-  if (!isWs) return json({ ok: false, error, code: "unauthorized" }, 401);
+function unauthorizedToken(isWs: boolean, opts: { error?: string; setCookie?: string | null } = {}): Response {
+  const error = opts.error ?? "invalid or expired token";
+  // A clearing `Set-Cookie` rides either answer: a browser applies it from a WebSocket
+  // handshake response too, and script cannot remove an HttpOnly cookie itself.
+  const headers: Record<string, string> = opts.setCookie ? { "set-cookie": opts.setCookie } : {};
+  if (!isWs) return Response.json({ ok: false, error, code: "unauthorized" }, { status: 401, headers });
   const [client, server] = Object.values(new WebSocketPair());
   server.accept();
-  server.close(WS_CLOSE_UNAUTHORIZED, error);
-  return new Response(null, { status: 101, webSocket: client });
+  server.close(WS_CLOSE_UNAUTHORIZED, opts.setCookie ? error + COOKIE_CLEARED_REASON : error);
+  return new Response(null, { status: 101, webSocket: client, headers });
 }
 
+/** Return a copy of `res` with the CORS headers merged in (no-op if none). */
 function withCors(res: Response, cors: Record<string, string>): Response {
   if (Object.keys(cors).length === 0) return res;
   const headers = new Headers(res.headers);
@@ -339,26 +314,6 @@ export async function callPrivileged(env: Env, opts: PrivilegedCallOpts): Promis
 /** Build the Worker fetch handler for an app. State (the JWKS cache, the D1
  * compiled-ACL + one-time migration) is per-app, held in this closure. */
 export function makeWorker(app: PramenApp) {
-  // JwksStrategy caches fetched public keys, so keep one instance per isolate (keyed
-  // by URL) rather than rebuilding it per request. HmacStrategy is stateless.
-  let jwks: JwksStrategy | undefined;
-  // Claim validation from env, threaded into whichever strategy the deployment uses.
-  // Optional for HS256; with JWKS_URL, `misconfiguration` has already refused to serve
-  // unless audience AND issuer are set, so a JwksStrategy built here always checks both.
-  const verifyOptsFor = (env: Env): VerifyOptions => ({
-    requireExp: env.AUTH_REQUIRE_EXP === "true",
-    audience: env.AUTH_AUDIENCE || undefined,
-    issuer: env.AUTH_ISSUER || undefined,
-  });
-  const strategyFor = (env: Env): VerifyStrategy => {
-    const opts = verifyOptsFor(env);
-    if (env.JWKS_URL) {
-      if (!jwks || jwks.url !== env.JWKS_URL) jwks = new JwksStrategy(env.JWKS_URL, undefined, opts);
-      return jwks;
-    }
-    return new HmacStrategy(env.AUTH_SECRET, opts);
-  };
-
   // ACL is compiled once per isolate; the Worker's D1 path reuses it (the DO compiles
   // its own). Schema migration over D1 runs once per isolate (and short-circuits on a
   // stored schema hash thereafter); a failed run is not cached.
@@ -693,10 +648,12 @@ export function makeWorker(app: PramenApp) {
       return new Response(null, { status: 204, headers: cors });
     }
 
-    const isWs = request.headers.get("Upgrade") === "websocket";
+    // Case-insensitive, and the same test authenticateRequest applies its Origin rule on.
+    const isWs = isWebSocketUpgrade(request);
 
     // Browser WebSockets can't set headers, so /live accepts the bearer token and
-    // tenant via the query string; fold them into headers for the rest of the flow.
+    // tenant via the query string; fold them into headers for the rest of the flow. (With
+    // `AUTH_COOKIE`, a same-origin socket needs no token at all: the cookie rides the upgrade.)
     let req = request;
     if (isWs) {
       const h = new Headers(request.headers);
@@ -711,14 +668,50 @@ export function makeWorker(app: PramenApp) {
       req = new Request(request, { headers: h });
     }
 
-    const { identity, rejected } = await authenticate(req, strategyFor(env));
+    const isRpc = url.pathname.startsWith("/rpc/");
+    const isLive = url.pathname === "/live";
+
+    // The same function an embedding app calls for its own routes (`authenticateRequest`):
+    // strategy from env, `toIdentity`, revocation. One implementation, so they cannot drift.
+    // The session cookie (opt-in, `AUTH_COOKIE`) is read on /rpc and /live ONLY, and there only
+    // on a same-origin request, on every method: a GET to /rpc reaches a handler, and a
+    // top-level navigation from another site carries a SameSite=Lax cookie. Elsewhere (/tenants,
+    // /admin/*, the help text) the cookie is not a credential at all, so a signed-in browser
+    // opening one from the address bar (`Sec-Fetch-Site: none`) gets the ordinary answer
+    // rather than a cross-origin refusal; those routes authenticate by bearer only.
+    const auth = await authenticateRequest(req, env, {
+      cookie: (isRpc || isLive) && env.AUTH_COOKIE ? env.AUTH_COOKIE : undefined,
+      sameOriginOnly: true,
+    });
+    const { identity, rejected, revoked, via, reason } = auth;
+
+    // A cookie on a request from another origin is never used, and never cleared (clearing it
+    // would let any site sign the user out).
+    //  - HTTP: refused 403, so a caller learns the session was not used.
+    //  - WebSocket: the cookie is IGNORED and the socket continues ANONYMOUS. A browser sends
+    //    every cookie of the host on an upgrade, whatever page opened it, so a token-less
+    //    cross-origin live client (a CORS_ORIGINS app, another localhost port sharing the
+    //    host's cookies, a dev proxy that keeps the page's Origin) would otherwise be closed
+    //    for a cookie it never meant to send. It is not closed 4401 either: that means "your
+    //    session is over", and a client answering it with a sign-in redirect would loop. An
+    //    anonymous socket reaches only what the anonymous role may read.
+    if (rejected && reason === "cross_origin" && !isWs) {
+      return withCors(json({ ok: false, error: "session cookie refused on a cross-origin request", code: "forbidden" }, 403), cors);
+    }
+    const crossOriginSocket = rejected && reason === "cross_origin" && isWs;
+    // An unusable session COOKIE must also be cleared: script cannot remove an HttpOnly
+    // cookie, so without this every later call (a sign-in included) would be refused again.
+    const clearCookie =
+      via === "cookie" && !crossOriginSocket && (rejected || revoked) ? clearSessionCookie({ name: env.AUTH_COOKIE, request, env }) : null;
 
     // A bearer token that was SENT and did not verify (expired, forged, a rotated secret or
     // key) fails closed, like a revoked one below: serving it as anonymous answered "your
     // session is over" with a 403 indistinguishable from "you may not see this" (#76). No
     // token at all is still anonymous.
     // (A 101 is returned as is: `withCors` rebuilds the Response and would drop its socket.)
-    if (rejected) return isWs ? unauthorizedToken(true) : withCors(unauthorizedToken(false), cors);
+    if (rejected && !crossOriginSocket) {
+      return isWs ? unauthorizedToken(true, { setCookie: clearCookie }) : withCors(unauthorizedToken(false, { setCookie: clearCookie }), cors);
+    }
 
     // Hard revocation (deactivate / delete / compromise), independent of token TTL: a
     // revoked `sub` is on the KV denylist (written by @pramen/auth's setUserActive(false)
@@ -730,9 +723,31 @@ export function makeWorker(app: PramenApp) {
     // reset): a token whose `iat` predates it is revoked, a newer one is not. An open
     // socket is re-checked by the DO per frame and before each push.
     // Synthetic identities (callPrivileged) never pass through here, so they're unaffected.
-    if (await isIdentityRevoked(new Kv(env.KV), identity)) {
-      return withCors(json({ ok: false, error: "session revoked", code: "unauthorized" }, 401), cors);
+    // A revoked upgrade, bearer or cookie, gets the accept-and-close 4401 like an invalid token
+    // above: a browser cannot read a refused upgrade's status, so a JSON 401 there read as a
+    // failed connection the client retried until `connection_failed`, never `onUnauthorized`.
+    // It is also the only way to hand a cookie the clearing Set-Cookie.
+    if (revoked) {
+      return isWs
+        ? unauthorizedToken(true, { error: "session revoked", setCookie: clearCookie })
+        : withCors(unauthorizedToken(false, { error: "session revoked", setCookie: clearCookie }), cors);
     }
+
+    /** The `Set-Cookie` moving a cookie session onto the replacement session a handler returned
+     * (`issuesSession`: refreshSession, changePassword), or null. changePassword retires the
+     * caller's own token, so without this the cookie kept the retired one and the next call
+     * signed the user out. Only on a call the COOKIE authenticated (a bearer client stores the
+     * token itself; an anonymous call never STARTS a cookie session: sign-in stays the app's
+     * route), only for a declared handler (no response is parsed for any other), and only when
+     * the token verifies as a session of the SAME user. */
+    const rotatedCookie = async (name: string, result: unknown): Promise<string | null> => {
+      if (via !== "cookie" || !env.AUTH_COOKIE || !identity?.userId || !app.handlers[name]?.issuesSession) return null;
+      const token = (result as { token?: unknown } | null)?.token;
+      if (typeof token !== "string") return null;
+      const next = await verifySession(token, strategyFor(env));
+      if (!next || next.userId !== identity.userId) return null;
+      return sessionCookie(token, { name: env.AUTH_COOKIE, request, env });
+    };
 
     // --- admin: list known (tenant, partition) DOs from the registry ---
     if (url.pathname === "/tenants") {
@@ -871,9 +886,6 @@ export function makeWorker(app: PramenApp) {
       return withCors(res, cors);
     }
 
-    const isRpc = url.pathname.startsWith("/rpc/");
-    const isLive = url.pathname === "/live";
-
     // Live queries need the Durable Object, and on a D1 deployment (`PRAMEN_STORE=d1`) the
     // DO holds none of the data: routing /live there would hand every caller a second,
     // empty store with its own users table and every handler reachable through `call`
@@ -939,6 +951,11 @@ export function makeWorker(app: PramenApp) {
         // preview link) would otherwise stamp it "main" while reading acme's rows.
         const { driver, result } = await dispatchD1(env, ctx, { name, input, tenant, identity, start });
         const res = json({ ok: true, result });
+        const setCookie = await rotatedCookie(name, result);
+        if (setCookie) {
+          res.headers.append("set-cookie", setCookie);
+          res.headers.set(SESSION_ROTATED_HEADER, "1");
+        }
         // Thread the session's latest bookmark back so the client can read its own writes.
         const bookmark = driver.getBookmark();
         if (bookmark) res.headers.set(D1_BOOKMARK_HEADER, bookmark);
@@ -993,7 +1010,23 @@ export function makeWorker(app: PramenApp) {
     const stub = partitionStubFor(env, tenant, partition);
     // WebSocket upgrades (101) must be returned untouched; only add CORS to HTTP.
     const res = await stub.fetch(new Request(req, { headers }));
-    return isWs ? res : withCors(res, cors);
+    if (isWs) return res;
+    if (isRpc && res.status === 200) {
+      const name = url.pathname.replace(/^\/rpc\//, "");
+      // Parsed only for a declared session-issuing handler on a cookie call (rotatedCookie's
+      // first test), so every other response streams through untouched.
+      if (via === "cookie" && app.handlers[name]?.issuesSession) {
+        const body = (await res.clone().json().catch(() => null)) as { ok?: boolean; result?: unknown } | null;
+        const setCookie = body?.ok === true ? await rotatedCookie(name, body.result) : null;
+        if (setCookie) {
+          const rotated = new Response(res.body, res);
+          rotated.headers.append("set-cookie", setCookie);
+          rotated.headers.set(SESSION_ROTATED_HEADER, "1");
+          return withCors(rotated, cors);
+        }
+      }
+    }
+    return withCors(res, cors);
     },
 
     // Cron Trigger entry: drains the D1 outbox (the DO path self-drains via an alarm,

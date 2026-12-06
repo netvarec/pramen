@@ -30,6 +30,7 @@ import { DoSqliteDriver, type Driver } from "./runtime/driver";
 import { BadRequest, Unauthorized, toResponse, toWsError } from "./runtime/errors";
 import { Kv, isIdentityRevoked } from "./runtime/kv";
 import { registryKey } from "./runtime/registry";
+import { isWebSocketUpgrade } from "./request-auth";
 import { DEFAULT_PARTITION } from "./sdk/schema";
 import { createFiles, R2Adapter, type Files } from "./runtime/storage";
 import type { Identity } from "./sdk/acl";
@@ -277,7 +278,9 @@ export class PramenDOBase extends DurableObject<DoEnv> {
 
     const identity = this.identityOf(request);
 
-    if (request.headers.get("Upgrade") === "websocket") {
+    // The same test the Worker applies at /live (case-insensitive), so a socket the Worker
+    // forwarded is never mistaken here for an RPC call.
+    if (isWebSocketUpgrade(request)) {
       // A D1 deployment keeps its data, and its users, in D1, so a socket here would be a
       // second store nobody runs: its own empty users table, handlers callable over `call`
       // frames. The Worker refuses /live there already; this holds even if a future route
@@ -577,11 +580,13 @@ export class PramenDOBase extends DurableObject<DoEnv> {
     if (targets.length === 0) return;
 
     // A socket revoked while connected must not receive this push: close it 4401 instead.
-    // One lookup per (user, iat), all in parallel. A socket that is revoked but not
+    // One lookup per (user, iat, jti), all in parallel. A socket that is revoked but not
     // targeted keeps no data flowing and is closed by its next frame or relevant push.
     // A failed lookup skips that socket for this push (fail closed) and is logged.
     const lookups = new Map<string, Promise<boolean | "error">>();
-    const keyOf = (identity: Identity | null) => JSON.stringify([identity?.userId ?? null, identity?.iat ?? null]);
+    // `jti` is part of the key: two sessions of one user minted in the same second share
+    // (user, iat), and signing one out must not close (or spare) the other.
+    const keyOf = (identity: Identity | null) => JSON.stringify([identity?.userId ?? null, identity?.iat ?? null, identity?.jti ?? null]);
     for (const { att } of targets) {
       const key = keyOf(att.identity);
       if (!lookups.has(key)) {

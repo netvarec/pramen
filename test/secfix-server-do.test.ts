@@ -83,7 +83,7 @@ const { pramenDO } = await import("../packages/server/src/durable-object");
 const { Entity, defineSchema } = await import("../packages/server/src/sdk/schema");
 const { mutation, query } = await import("../packages/server/src/sdk/handlers");
 const { role, policy, allow } = await import("../packages/server/src/sdk/acl");
-const { Kv, denySession, setSessionNotBefore } = await import("../packages/server/src/runtime/kv");
+const { Kv, denySession, setSessionNotBefore, revokeSessionToken } = await import("../packages/server/src/runtime/kv");
 const { authHandlers, authSchema } = await import("../packages/auth/src/index");
 
 const SECRET = "secfix-server-secret-0123456789";
@@ -272,6 +272,38 @@ describe("x-pramen-store is ignored unless the operator opts in", () => {
     expect((await call("/rpc/whichStore", null)).body.result.store).toBe("do");
   });
 
+  test("signOut revokes only the caller's own token, on both stores; refreshSession mints a new jti", async () => {
+    for (const extra of [{}, { PRAMEN_STORE: "d1" }]) {
+      const { call } = setup(app, extra);
+      const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
+      await call("/rpc/signup", { username: "ada", password: "ada-real-pw-1" });
+      const phone = (await call("/rpc/login", { username: "ada", password: "ada-real-pw-1" })).body.result.token as string;
+      const laptop = (await call("/rpc/login", { username: "ada", password: "ada-real-pw-1" })).body.result.token as string;
+      expect(typeof claims(phone).jti).toBe("string");
+      expect(claims(phone).jti).not.toBe(claims(laptop).jti);
+      // The identity carries the jti, so a handler (signOut) can name the current session.
+      expect((await call("/rpc/whichStore", null, bearer(phone))).body.result.identity.jti).toBe(claims(phone).jti);
+
+      const refreshed = (await call("/rpc/refreshSession", {}, bearer(laptop))).body.result.token as string;
+      expect(claims(refreshed).jti).not.toBe(claims(laptop).jti);
+
+      const out = await call("/rpc/signOut", {}, bearer(phone));
+      expect(out.status).toBe(200);
+      expect(out.body.result).toEqual({ revoked: true });
+      const after = await call("/rpc/whichStore", null, bearer(phone));
+      expect(after.status).toBe(401);
+      expect(after.body).toMatchObject({ error: "session revoked", code: "unauthorized" });
+      // A signed-out token cannot be laundered into a fresh one.
+      expect((await call("/rpc/refreshSession", {}, bearer(phone))).status).toBe(401);
+      // The user's other sessions are untouched: the laptop token, and the one refreshed from it
+      // (refresh does not revoke the token it replaces).
+      expect((await call("/rpc/whichStore", null, bearer(laptop))).status).toBe(200);
+      expect((await call("/rpc/whichStore", null, bearer(refreshed))).status).toBe(200);
+      // Anonymous callers have no session to end.
+      expect((await call("/rpc/signOut", {})).status).toBe(403);
+    }
+  });
+
   test("callPrivileged forwards userId and keeps an explicit roles: [] on both stores", async () => {
     for (const extra of [{}, { PRAMEN_STORE: "d1" }]) {
       const { call } = setup(app, extra);
@@ -306,6 +338,7 @@ describe("hard revocation reaches an open /live socket", () => {
         { auth: "authenticated" },
       ),
       countItems: query(async (ctx) => ctx.db.count({ from: "items" }), { auth: "authenticated" }),
+      signOut: authHandlers.signOut,
     },
   } as never;
 
@@ -349,6 +382,61 @@ describe("hard revocation reaches an open /live socket", () => {
     expect(bob.closed).toEqual([4401, "session revoked"]);
   });
 
+  test("a revoked jti closes only that socket, even beside a same-second session of the same user", async () => {
+    const h = setup(app);
+    const iat = nowS();
+    const exp = iat + 3600;
+    const phone = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "phone" }));
+    const laptop = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "laptop" }));
+    await frame(h, phone, { type: "subscribe", id: "s1", name: "countItems", input: null });
+    await frame(h, laptop, { type: "subscribe", id: "s1", name: "countItems", input: null });
+    await revokeSessionToken(h.kv, "bob", "phone", exp);
+
+    // Broadcast: the push lookup is keyed per (user, iat, jti), so the two do not share a verdict.
+    const dave = await hs256({ sub: "dave", roles: ["user"], iat, exp });
+    expect((await h.call("/rpc/addItem", {}, { authorization: `Bearer ${dave}` })).status).toBe(200);
+    expect(phone.closed).toEqual([4401, "session revoked"]);
+    expect(phone.sent).toHaveLength(1); // the initial data only, no push of dave's write
+    expect(laptop.closed).toBeNull();
+    expect(laptop.sent.map((m) => JSON.parse(m))).toEqual([
+      { type: "data", id: "s1", result: 0 },
+      { type: "data", id: "s1", result: 1 },
+    ]);
+
+    // Per frame: the laptop keeps working; a frame on a socket whose jti was revoked is refused.
+    await frame(h, laptop, { type: "call", id: "c1", name: "addItem", input: {} });
+    expect(laptop.closed).toBeNull();
+    const tablet = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "tablet" }));
+    await revokeSessionToken(h.kv, "bob", "tablet", exp);
+    await frame(h, tablet, { type: "call", id: "c2", name: "addItem", input: {} });
+    expect(tablet.closed).toEqual([4401, "session revoked"]);
+    expect(rows(h)).toEqual([{ by: "dave" }, { by: "bob" }]);
+  });
+
+  test("signOut called over the socket (DO path) revokes that socket's token: its next frame is 4401", async () => {
+    const h = setup(app);
+    const iat = nowS();
+    const exp = iat + 3600;
+    const phoneToken = await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "phone" });
+    const phone = await open(h, phoneToken);
+    const laptop = await open(h, await hs256({ sub: "bob", roles: ["user"], iat, exp, jti: "laptop" }));
+    await frame(h, phone, { type: "call", id: "out", name: "signOut", input: {} });
+    expect(JSON.parse(phone.sent.at(-1)!)).toMatchObject({ type: "result", id: "out", result: { revoked: true } });
+    await frame(h, phone, { type: "call", id: "c1", name: "addItem", input: {} });
+    expect(JSON.parse(phone.sent.at(-1)!)).toMatchObject({ type: "error", id: "c1", code: "unauthorized", error: "session revoked" });
+    expect(phone.closed).toEqual([4401, "session revoked"]);
+    // The same token over HTTP and a fresh upgrade are refused too; the other session is not.
+    // A revoked upgrade is accepted and closed 4401 (a browser cannot read a refused upgrade's
+    // status), and never reaches the DO.
+    expect((await h.call("/rpc/addItem", {}, { authorization: `Bearer ${phoneToken}` })).status).toBe(401);
+    const socketsBefore = h.doFor("main").sockets.length;
+    expect((await h.upgrade(phoneToken)).headers.get("x-upgraded")).toBe("1");
+    expect(h.doFor("main").sockets.length).toBe(socketsBefore);
+    await frame(h, laptop, { type: "call", id: "c2", name: "addItem", input: {} });
+    expect(laptop.closed).toBeNull();
+    expect(rows(h)).toEqual([{ by: "bob" }]);
+  });
+
   test("an unrevoked socket keeps working alongside", async () => {
     const h = setup(app);
     const eve = await open(h, await hs256({ sub: "eve", roles: ["user"], iat: nowS(), exp: nowS() + 3600 }));
@@ -368,7 +456,11 @@ describe("hard revocation reaches an open /live socket", () => {
     const http = await h.call("/rpc/addItem", {}, { authorization: `Bearer ${old}` });
     expect(http.status).toBe(401);
     expect(http.body).toMatchObject({ error: "session revoked", code: "unauthorized" });
-    expect((await h.upgrade(old)).status).toBe(401);
+    // A revoked upgrade is accepted and closed 4401 (a browser cannot read a refused upgrade's
+    // status), and never reaches the DO.
+    const socketsBefore = h.doFor("main").sockets.length;
+    expect((await h.upgrade(old)).headers.get("x-upgraded")).toBe("1");
+    expect(h.doFor("main").sockets.length).toBe(socketsBefore);
     await frame(h, fayWs, { type: "call", id: "c1", name: "addItem", input: {} });
     expect(fayWs.closed).toEqual([4401, "session revoked"]);
 

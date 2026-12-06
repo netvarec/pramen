@@ -11,8 +11,8 @@ token does not verify (expired, forged, malformed, signed with a rotated secret 
 is answered `401 {"ok":false,"code":"unauthorized","error":"invalid or expired token"}`
 and never runs: it is *not* served as anonymous, which would answer "your session is
 over" with a `403` that reads like "you may not see this". A `/live` upgrade with such a
-token is accepted and closed at once with code `4401`, because a browser cannot read the
-status of a refused upgrade. `@pramen/client` turns both into one `onUnauthorized`
+token, or with a revoked one, is accepted and closed at once with code `4401`, because a
+browser cannot read the status of a refused upgrade. `@pramen/client` turns both into one `onUnauthorized`
 callback (it drops the token first, so a sign-in call still goes through). The trusted
 identity is forwarded to the DO, which never re-derives it.
 
@@ -117,6 +117,9 @@ column, never returned by a read), `roles`, a mutable unique `email`, and an
 - **`refreshSession()`** (authenticated) → `{ token, user }` with **freshly read**
   roles and `active`, at the configured TTL. It refuses a token issued before the account's
   last credential change, or before the row itself was created.
+- **`signOut()`** (authenticated) → `{ revoked }`. Revokes the caller's **own current token**
+  until it expires; the user's other sessions keep working. See
+  [Signing out one session](#signing-out-one-session-jti).
 
 Token lifetime defaults to 1h; set `AUTH_SESSION_TTL_SECONDS` to tune it. It is the default
 for every minter; a factory's own `sessionTtlSeconds` (`createMagicLinkAuth`,
@@ -365,8 +368,12 @@ const handlers = { ...authHandlers, ...magic /* … */ };
 
 - **`requestMagicLink({ email })`** → always `{ ok: true }` (no enumeration); records the
   request, and a task after commit mints the token, persists its hash and calls `sendEmail`.
-  A deactivated (or deleted) account is sent nothing, and the task checks again right before
-  it mints, so an account deactivated in between gets nothing either. One address gets at most one link per
+  A deactivated (or deleted) account is sent nothing, nor is an account the address owner
+  could not sign into (a password account named after the address that never confirmed it, see
+  below), and the task checks again right before it mints, so an account deactivated in between
+  gets nothing either. Deactivating or deleting an account also deletes its outstanding links
+  (magic links and password-reset links alike), so reactivating it never brings an old link back
+  to life. One address gets at most one link per
   `resendCooldownSeconds` (default 60) while the earlier sign-in link is unredeemed (a pending
   invite does not count); a request inside
   the window still answers `{ ok: true }` and sends nothing. `createPasswordReset` and
@@ -444,16 +451,18 @@ await pramen.call("inviteUser", { email: "ada@example.com", roles: ["user"], col
 `loginWithMagicLink` creates the account. For a closed app (a family site, an internal tool)
 pass `createMagicLinkAuth({ sendEmail, signup: false })`. Then `requestMagicLink` records and
 sends nothing unless an **active** account already exists under that address, and
-`loginWithMagicLink` never creates one: a link whose account is gone gets the same
-`invalid or expired link` 401 as a bad token. Accounts come from `inviteUser` (or your own
+`loginWithMagicLink` never creates one: a link whose account is gone, or whose account was
+deactivated, gets the same `invalid or expired link` 401 as a bad token. `signup` must be a
+boolean; anything else (a `"false"` string from config, say) throws when the factory is built. Accounts come from `inviteUser` (or your own
 handler). The response is the same `{ ok: true }` either way and the email goes out from a
 task, so the answer does not say which addresses have accounts.
 
 **Timing, in both modes.** The answer is the same, but the work behind it is not: a request
 that will send a link writes a pending row and enqueues a task, and one that will not stops
 after a single lookup. So response time can hint which kind an address is: under
-`signup: false`, whether it has an active account; under the default, whether its account was
-deactivated or deleted. The gap is a few database statements (on D1, a few round trips), the
+`signup: false`, whether it has an active account; in both modes, whether its account was
+deactivated or deleted, or is a password account named after the address that never confirmed
+it. The gap is a few database statements (on D1, a few round trips), the
 same one `requestPasswordReset` has always had, and the resend cooldown makes it a little
 noisier. pramen does not pad it with dummy writes. If it matters for your app, put a rate limit
 on these anonymous handlers at the edge, which also bounds how many addresses one caller can
@@ -575,8 +584,7 @@ softer: it lands on the user's next `refreshSession` (or login). Both are covere
 [Sessions & revocation](#sessions-revocation).
 
 **Custom table.** `createUserHandlers({ table })` points the same handlers at your own
-`auth_users`-shaped table, e.g. one with an extra `tenants` column for multi-tenant
-accounts. Pair it with `authPolicies({ table, prefix, adminReadFields, adminWriteFields })`
+`auth_users`-shaped table, e.g. one with an extra `department` column. Pair it with `authPolicies({ table, prefix, adminReadFields, adminWriteFields })`
 to give the instance unique policy names and to expose/permit the extra columns:
 
 ```ts
@@ -584,23 +592,27 @@ const accounts = createUserHandlers({ table: "org_accounts" });
 const policies = authPolicies({
   table: "org_accounts",
   prefix: "org",
-  adminReadFields: ["username", "roles", "email", "active", "tenants", "createdAt"],
-  adminWriteFields: ["roles", "email", "active", "tenants"],
+  adminReadFields: ["username", "roles", "email", "active", "department", "createdAt"],
+  adminWriteFields: ["roles", "email", "active", "department"],
 });
 ```
 
 The table must have a `username` PK (and, for `changeEmail`/`changePassword`,
 `email`/`passwordHash` columns); extra columns are ignored by the built-ins and
-managed by your own handlers. The one exception is an invite: `inviteColumns` lets
-`inviteUser` fill named extra columns in the INSERT that creates the account (see
-[Magic link](#magic-link-passwordless)).
+managed by your own handlers. Nothing copies an extra column into the session token, so one
+cannot grant tenant access (see [Tenancy](#tenancy)). The one exception to "ignored" is an
+invite: `inviteColumns` lets `inviteUser` fill named extra columns in the INSERT that creates
+the account (see [Magic link](#magic-link-passwordless)).
 
 ## Sessions & revocation
 
 Tokens are **stateless**: roles and `active` are baked in at login, and the Worker does
 no per-request database lookup. That is what keeps the core verify-only and reads
 cheap, but it means a token outlives a change to the account behind it. pramen closes
-that gap three ways, still with no session store.
+that gap four ways, still with no session store.
+
+The same verification and revocation apply to a session carried in a cookie by an app that
+embeds pramen: see [Server-rendered apps and cookies](#server-rendered-apps-and-cookies).
 
 ### Silent refresh
 
@@ -670,6 +682,58 @@ The same second is not "before", so a token issued in the reset's own second sur
 token with no `iat` cannot prove it is newer, so while an instant is set it is refused.
 Like the denylist entry, it self-expires at the TTL you pass (the session TTL).
 
+### Signing out one session (jti)
+
+The denylist and the not-before instant are per **user**: they end every session at once.
+"Sign out on this device" or "kill the cookie that leaked" wants **one** token gone and the
+user's other devices untouched. Every token `@pramen/auth` mints carries a random `jti`
+(token id), and **`signOut()`** revokes the caller's own:
+
+```ts
+await pramen.call("signOut"); // → { revoked: true }
+pramen.setToken(undefined);   // the client drops it either way
+```
+
+The handler writes one KV entry for that user's `jti` (keyed by a hash of both, so two users'
+tokens never collide even if an issuer reuses ids), self-expiring at the token's own `exp`,
+so the list only ever holds tokens that could still verify. Once the entry is visible (see
+the KV note below: up to ~60 s), the Worker refuses the token (`401` "session revoked") on
+HTTP, the WebSocket upgrade and both stores, and an open socket that carries it is closed
+**4401** on its next frame or push. It is the
+same check as the denylist (`isIdentityRevoked`), so every path that honours one honours the
+other. The helpers are exported for an app's own flows (an admin "end this session" button,
+a fraud signal):
+
+```ts
+import { revokeSessionToken, isTokenRevoked } from "@pramen/server";
+
+// Returns false (writes nothing) for a token without a jti; exp undefined = permanent.
+const revoked = await revokeSessionToken(ctx.kv, ctx.identity?.userId, ctx.identity?.jti, ctx.identity?.exp);
+```
+
+What it does **not** do:
+
+- **Tokens without a `jti`** (minted before pramen added the claim, or an external IdP's
+  token without one) cannot be revoked on their own and stay valid to their `exp`.
+  `signOut` answers `{ revoked: false }` for them rather than failing.
+- **`refreshSession` does not revoke the token it replaces.** The new token has a new
+  `jti`; the old one lives to its own `exp`, as before. Revoking it would break tabs that
+  share a token, lock a user out when a refresh response is lost, and close every open
+  socket on each refresh. So `signOut` ends exactly the token it is called with, not
+  earlier, unexpired tokens of the same login. A session that was stolen **and** refreshed
+  from needs the not-before cut (sign out everywhere) instead.
+- **A token with a `jti` but no `exp`** (only an external issuer mints one) is revoked
+  **permanently**: it would never expire, so neither does its entry.
+- **CMS preview links** carry the minter's user and `iat`, not the `jti`, so signing out does
+  not void a preview link already handed out (the denylist and not-before still do).
+- KV is eventually consistent: like the denylist, a signed-out token can keep working for up
+  to ~60 s, in every region **including the one that served `signOut`** (an edge may have
+  cached a "not revoked" read). The client should drop the token itself; the entry is the
+  backstop for copies it does not control. The TTL is clamped to KV's 60 s minimum.
+
+Each authenticated request (and each socket frame) makes one more KV read for this, in
+parallel with the denylist and not-before reads, so it adds no latency in series.
+
 ### Credential changes
 
 A password reset or change, and a deletion, retire every session issued **before** them while
@@ -686,11 +750,185 @@ A token without `iat` is refused by `refreshSession`. Custom users tables need t
 
 A WebSocket verifies its token **once, at upgrade**, and the identity is then fixed for
 the life of the socket, so a long-lived or hibernating connection could otherwise
-outlive its TTL indefinitely. The DO therefore re-checks the token's `exp`, the denylist
-and the not-before instant on every message and before every push: an expired or revoked
+outlive its TTL indefinitely. The DO therefore re-checks the token's `exp`, the denylist,
+the not-before instant and the token's own `jti` on every message and before every push: an expired or revoked
 socket receives an `unauthorized` error frame, is closed with **4401**, and stops
 receiving subscription pushes. The client should re-authenticate and reconnect
 (`@pramen/client`'s `setToken` does this for you). See [Live Queries](/docs/live-queries).
+
+## Server-rendered apps and cookies
+
+An app that shares the Worker with pramen (an Astro SSR site that exports `PramenDO` and calls
+`callPrivileged`, say) often has to guard its own HTML pages and images, which a browser
+requests by navigation: no script runs to add an `Authorization` header, so the session has to
+travel in a cookie. Authenticate those requests with the function the Worker itself uses, never
+a copy:
+
+```ts
+import { authenticateRequest, isSameOrigin, sessionCookie, clearSessionCookie, DEFAULT_SESSION_COOKIE } from "@pramen/server/worker";
+
+const auth = await authenticateRequest(request, env, { cookie: DEFAULT_SESSION_COOKIE });
+// auth: { identity, rejected, revoked, via: "bearer" | "cookie" | null, reason? }
+if (auth.revoked || auth.reason === "invalid") {
+  // the session is over: say so, and drop the dead cookie, but only if the COOKIE was the
+  // credential: a bad Authorization header says nothing about a working cookie session
+  const headers = auth.via === "cookie" ? { "set-cookie": clearSessionCookie({ request, env }) } : undefined;
+  return new Response("signed out", { status: 401, headers });
+}
+if (auth.reason === "cross_origin") return new Response("forbidden", { status: 403 }); // do NOT clear
+if (!auth.identity) return redirectToSignIn();
+```
+
+`authenticateRequest(request, env, { cookie?, sameOriginOnly? })` is exactly the Worker's
+verification: the strategy env selects (HS256 over `AUTH_SECRET`, or JWKS with
+`AUTH_AUDIENCE`/`AUTH_ISSUER`, plus `AUTH_REQUIRE_EXP`), the same claim mapping (system `__`
+roles are stripped, `iat`/`exp` and custom claims carried), and the same revocation check
+(denylist and not-before). `identity` is null whenever `rejected` or `revoked` is set, so code
+that reads only `identity` still fails closed. An `Authorization: Bearer` header wins over the
+cookie, and a bearer that does not verify is rejected, not retried as the cookie. It throws
+where the Worker refuses to serve (dev-only secrets on a non-local host, JWKS without audience
+and issuer), so the app's pages cannot accept tokens its API would refuse. The error message
+names the hostname and the offending settings: catch it, log it, and answer a generic `500`
+instead of showing it. The Worker's own fetch goes through the same function, so the two cannot
+drift. `request.url` must be the URL the browser used (what Cloudflare hands a Worker): the
+origin check and the local-dev cookie rules below read it.
+
+**CSRF.** A browser attaches a cookie by itself, so a cookie session needs proof the request
+came from your own pages. On any method other than GET/HEAD/OPTIONS, and on a WebSocket
+upgrade, a cookie counts only when the request is same-origin: `Sec-Fetch-Site: same-origin`, or
+an `Origin` equal to the request's origin (for an upgrade, the `Origin`). Anything else is
+`rejected` with `reason: "cross_origin"`. Answer that 403 and leave the cookie alone; clearing it
+would let any site sign your users out. `sameOriginOnly: true` applies the check to every method,
+for routes where a GET changes something. Keep GET handlers free of side effects: `SameSite=Lax`
+still sends the cookie on a top-level navigation from another site (which is what makes a link
+to a members-only page arrive signed in). `isSameOrigin(request)` is exported for your own
+state-changing routes. Plain-http LAN dev (a phone on `http://192.168…`) is not a secure
+context, so browsers send no `Sec-Fetch-Site` there; a POST still carries `Origin`, but anything
+without it reads as cross-origin and is refused. That fails closed; test cookie flows on
+`localhost` or https.
+
+**Setting and clearing the cookie.** `sessionCookie(token, { request, env, name?, maxAge? })` returns
+a `Set-Cookie` value: `HttpOnly` (no script can read it), `Secure`, `Path=/`, `SameSite=Lax`,
+named `__Host-pramen` by default (the `__Host-` prefix stops a sibling subdomain from planting or
+shadowing it). `Max-Age` defaults to the token's remaining lifetime, so the cookie never outlives
+the session. On plain http to a local host it drops `Secure` and the `__Host-` prefix, which a
+browser would refuse there. "Local" means what it means for the deployment guard: a loopback
+host, and a private-network one (`10.x`, `192.168.x`, `*.local`…) only with
+`PRAMEN_DEV_ALLOW_LAN=true`. That is why `env` is required: `authenticateRequest` reads the
+cookie with the env it is given, and a setter judging without it would name the cookie
+differently on a LAN dev host. On any other host it keeps both, so plain-http production gets no
+session rather than one sent in the clear. The name therefore depends on the request:
+`clearSessionCookie({ request, env })` and `sessionCookieName(name, request, env)` resolve it the
+same way, and `authenticateRequest` reads it the same way. A non-finite `maxAge` (say
+`Number(env.UNSET)`) throws rather than printing `Max-Age=NaN`, which browsers ignore.
+
+Keep a `__Host-` name if you pick your own. When a request carries two cookies of the same name,
+the first one wins, and only the `__Host-` prefix guarantees it is yours: a browser refuses a
+`__Host-` cookie with a `Domain` or a `Path` other than `/`. Under a plain name a sibling
+subdomain can set the same name with `Domain=<your parent domain>` and a longer `Path`, which the
+browser sends first, signing your user in as the attacker.
+
+The route that sets the cookie is yours (the Worker never sets one on `login`). Guard it like
+any state change, and verify the token before storing it:
+
+```ts
+// POST /session  { token }  (from login, a magic link, the OIDC fragment…)
+if (!isSameOrigin(request)) return new Response("forbidden", { status: 403 }); // no login CSRF
+const { token } = await request.json();
+const auth = await authenticateRequest(new Request(request.url, { headers: { authorization: `Bearer ${token}` } }), env);
+if (!auth.identity) return new Response("invalid session", { status: 401 });
+return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(token, { request, env }) } });
+```
+
+**Refreshing a cookie session.** `callPrivileged` cannot do it: its synthetic identity has no
+`iat`, and `refreshSession` refuses a token that cannot prove it postdates the account's last
+credential change. Call the Worker's own fetch in-process instead, with the cookie's token as a
+Bearer, on the incoming request's origin (a made-up host would trip the dev-secret guard
+locally), and store the new token. Send no `X-Pramen-Tenant`: `refreshSession` re-reads the
+user from the users table of the tenant it runs on, and a `@pramen/auth` session is minted on
+`main` (an anonymous caller may reach no other tenant, so that is where login happens). Pointing
+the refresh at another tenant would look the user up in THAT tenant's table: a 401, or the roles
+of a same-named user there:
+
+```ts
+const pramen = createPramen(app); // the same instance whose PramenDO you export
+const res = await pramen.fetch(
+  new Request(new URL("/rpc/refreshSession", request.url), {
+    method: "POST",
+    headers: { authorization: `Bearer ${tokenFromCookie}`, "content-type": "application/json" },
+    body: "{}",
+  }),
+  env,
+  ctx,
+);
+const body = await res.json();
+if (body.ok) headers.append("set-cookie", sessionCookie(body.result.token, { request, env }));
+```
+
+This is an in-process call: nothing needs to route `/rpc` to pramen publicly. It runs the
+ordinary `/rpc` path with the user's real identity, so refresh still refuses a deactivated
+account or a token older than a password reset. Refresh at about half the TTL, as for a bearer
+client.
+
+### Cookie sessions on /rpc and /live (`AUTH_COOKIE`)
+
+By default a browser client holds its token in script (and `/live` carries it in `?token=`,
+where it can end up in logs). Set `AUTH_COOKIE` to a cookie name (`__Host-pramen`, the
+`sessionCookie` default) and the Worker also accepts the session from that cookie on `/rpc` and
+`/live`. The token then lives in an `HttpOnly` cookie no script can read, so an XSS bug cannot
+carry it away (it can still act as the user while the page is open).
+
+- **Same-origin only, on every method.** The cookie counts only when the request comes from the
+  Worker's own origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin`). That holds for
+  GET too, since a GET to `/rpc` reaches a handler and a top-level navigation from another site
+  carries a `SameSite=Lax` cookie. A cookie on any other request is refused with `403`
+  (`forbidden`) and left in place.
+- **WebSocket upgrades** use the cookie only with an `Origin` equal to the Worker's. With any
+  other `Origin` (`null` included) the cookie is **ignored** and the socket continues anonymous:
+  a browser sends the host's cookies on every upgrade, whichever page opened it, so a token-less
+  cross-origin live client, or another `localhost` port sharing the host's cookies, must not be
+  shut out for a cookie it never meant to use. It is not closed `4401` either, because that
+  means "your session is over" and a client redirecting to sign-in on it would loop. Behind a dev
+  proxy that keeps the page's `Origin` (e.g. Vite on `:5173` forwarding `/live` to `:8787`), the
+  socket is therefore anonymous: have the proxy rewrite `Origin` to the Worker's
+  (`changeOrigin`), or serve the page from the Worker's origin.
+- **CORS never allows credentials.** `access-control-allow-credentials` is never sent, under
+  `CORS_ORIGINS=*` or an allowlist alike, and a cross-origin request carrying the cookie is
+  refused (`Origin: null` and an `http`/`https` or port mismatch count as cross-origin). A
+  cross-origin client keeps using a bearer token.
+- **`/rpc` and `/live` only.** Every other path (`/tenants`, `/admin/*`) authenticates by bearer
+  token alone and never reads the cookie, so opening one from the address bar while signed in
+  gets the ordinary answer, not a cross-origin refusal.
+- **A bearer token still wins** when both are sent.
+- **An unusable cookie** (expired, forged, revoked) is answered `401` with a `Set-Cookie` that
+  clears it, because script cannot delete an `HttpOnly` cookie. Without that, every later call,
+  a sign-in included, would be refused again. On `/live` the upgrade is accepted and closed
+  `4401`, and the clearing `Set-Cookie` rides the handshake; the close reason then ends in
+  ` (cookie cleared)`, which tells `@pramen/client` the session is over (see
+  [Clients](/docs/client#cookie-sessions)).
+- **A handler that replaces the caller's session moves the cookie.** `changePassword` retires
+  every older token of the user, the cookie's included, and returns a fresh one; `refreshSession`
+  returns a fresh one too. On a call the cookie authenticated, the Worker re-sets the cookie to
+  the returned `token`, so the user stays signed in. It does so only for handlers declared with
+  `issuesSession: true` (both of those are), only when the token verifies as a session of the
+  same user, and never on an anonymous call: signing in still goes through your own route. The
+  response also carries `x-pramen-session-rotated: 1`, which `@pramen/client` uses to move its
+  live socket onto the new cookie. The token is still in the response body. One race remains:
+  after `changePassword`, a request that was already in flight with the old cookie is answered as
+  revoked, and its clearing `Set-Cookie` can land after the rotation and sign the user out.
+- **The name must be a valid cookie name** on every host, **and start with `__Host-`** on a
+  deployed host, or the Worker refuses to serve (`500`, logged once, like the other deployment
+  checks). Without the prefix a sibling subdomain
+  could set a cookie of the same name for the parent domain: sign the user in as someone else,
+  shadow their session, or overwrite it to sign them out.
+
+The Worker never sets the cookie: your sign-in flow does, with `sessionCookie` from an app route
+(see the recipe above), and signs out with `clearSessionCookie`. On plain-http localhost the
+cookie is named without its `__Host-` prefix (`pramen`), and the Worker reads it under that name.
+Browsers do not scope cookies by port, so every `localhost` app setting a `pramen` cookie shares
+it; that is why the example's local env leaves `AUTH_COOKIE` unset (put it in `.dev.vars` to try
+the cookie transport).
+`@pramen/client` needs no token in this mode (see [Clients](/docs/client#cookie-sessions)).
 
 ## Tenancy
 
@@ -700,8 +938,11 @@ registry on its first touch; admins can list them at `GET /tenants`.
 
 Before reaching the DO, the Worker **authorizes the tenant** against the caller
 (`authorizeTenant` in `src/auth.ts`): by default admins may access any tenant, and
-everyone else only the tenants listed in their `tenants` claim. Customize this for
-your tenancy model (e.g. `tenant === identity.org`).
+everyone else only the tenants listed in their `tenants` claim. `@pramen/auth` never puts a
+`tenants` claim in the sessions it mints (login, magic link, OIDC, refresh), so with the
+built-in login a non-admin reaches `main` only; a `tenants` claim has to come from a token you
+sign yourself or from your IdP (verify-only, `JWKS_URL`). Customize this for your tenancy model
+(e.g. `tenant === identity.org`).
 
 ## Point-in-time recovery
 

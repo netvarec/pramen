@@ -10,7 +10,7 @@
 // used to get a link that login then refused.
 
 import { describe, expect, test } from "bun:test";
-import { createMagicLinkAuth, userHandlers } from "../packages/auth/src/index";
+import { createMagicLinkAuth, createPasswordReset, userHandlers } from "../packages/auth/src/index";
 import { harness, recorder, type Sent } from "./secfix-auth-harness";
 
 const admin = { userId: "admin", roles: ["admin"] };
@@ -156,5 +156,115 @@ describe("inviteUser", () => {
     await h.run(userHandlers.deleteUser, h.ctx(admin), { username: "ada@acme.test" });
     await expect(h.run(magic.handlers.inviteUser, h.ctx(admin), { email: "ada@acme.test" })).rejects.toThrow(/deactivated or deleted/);
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe("construction", () => {
+  test("a non-boolean signup throws instead of reading as 'signup allowed'", () => {
+    for (const bad of ["false", "true", 0, 1, null]) {
+      expect(() => createMagicLinkAuth({ sendEmail: () => {}, signup: bad as never })).toThrow(/signup must be a boolean/);
+    }
+    expect(() => createMagicLinkAuth({ sendEmail: () => {}, signup: false })).not.toThrow();
+    expect(() => createMagicLinkAuth({ sendEmail: () => {} })).not.toThrow();
+  });
+});
+
+describe("deactivation and deletion revoke outstanding links", () => {
+  for (const signup of [true, false]) {
+    test(`signup: ${signup}: a link sent before deactivation is dead after reactivation`, async () => {
+      const { h, sent, magic, links } = await setup(signup);
+      await h.run(magic.handlers.inviteUser, h.ctx(admin), { email: "bob@acme.test" });
+      const token = sent.at(-1)!.token;
+      await h.run(userHandlers.setUserActive, h.ctx(admin), { username: "bob@acme.test", active: false });
+      expect(await links("bob@acme.test")).toBe(0);
+      await h.run(userHandlers.setUserActive, h.ctx(admin), { username: "bob@acme.test", active: true });
+      await expect(h.run(magic.handlers.loginWithMagicLink, h.ctx(), { token })).rejects.toThrow("invalid or expired link");
+    });
+  }
+
+  test("deleteUser drops the tombstone's links", async () => {
+    const { h, sent, magic, links } = await setup(false);
+    await h.run(magic.handlers.inviteUser, h.ctx(admin), { email: "bob@acme.test" });
+    expect(sent).toHaveLength(1);
+    await h.run(userHandlers.deleteUser, h.ctx(admin), { username: "bob@acme.test" });
+    expect(await links("bob@acme.test")).toBe(0);
+  });
+
+  for (const how of ["deactivate", "delete"] as const) {
+    test(`a password-reset link sent before ${how === "delete" ? "deletion" : "deactivation"} is dead after reactivation`, async () => {
+      const sent: Sent[] = [];
+      const reset = createPasswordReset({ sendEmail: recorder(sent, "reset"), resendCooldownSeconds: 0 });
+      const h = await harness({ ...reset.tasks });
+      await h.driver.exec("INSERT INTO auth_users (username, passwordHash, roles, createdAt, email) VALUES ('ada', '', '[\"user\"]', 0, 'ada@acme.test')", []);
+      await h.run(reset.handlers.requestPasswordReset, h.ctx(), { email: "ada@acme.test" });
+      const token = sent.at(-1)!.token;
+      if (how === "deactivate") {
+        await h.run(userHandlers.setUserActive, h.ctx(admin), { username: "ada", active: false });
+      } else {
+        await h.run(userHandlers.deleteUser, h.ctx(admin), { username: "ada" });
+        // Even with the address put back by hand, the old link stays dead.
+        await h.driver.exec("UPDATE auth_users SET email = 'ada@acme.test' WHERE username = 'ada'", []);
+      }
+      expect((await h.driver.exec("SELECT * FROM auth_email_tokens WHERE username = 'ada' AND purpose = 'reset'", [])).length).toBe(0);
+      await h.run(userHandlers.setUserActive, h.ctx(admin), { username: "ada", active: true });
+      await expect(h.run(reset.handlers.resetPassword, h.ctx(), { token, newPassword: "takeover-pw" })).rejects.toThrow("invalid or expired");
+    });
+  }
+
+  test("an app without the magic-link or email-token tables can still deactivate and delete users", async () => {
+    const { h } = await setup();
+    await h.driver.exec("INSERT INTO auth_users (username, passwordHash, roles, createdAt) VALUES ('carol', '', '[\"user\"]', 0)", []);
+    await h.driver.exec("DROP TABLE auth_magic_links", []);
+    await h.driver.exec("DROP TABLE auth_email_tokens", []);
+    await h.run(userHandlers.setUserActive, h.ctx(admin), { username: "carol", active: false });
+    await h.run(userHandlers.setUserActive, h.ctx(admin), { username: "carol", active: true });
+    expect(await h.run<unknown>(userHandlers.deleteUser, h.ctx(admin), { username: "carol" })).toEqual({ ok: true });
+  });
+});
+
+describe("invite-only refusals stay opaque", () => {
+  test("a valid link for a deactivated account: the same 401 as a bad token (default mode keeps the specific message)", async () => {
+    for (const signup of [false, true]) {
+      const { h, sent, magic } = await setup(signup);
+      await h.run(magic.handlers.inviteUser, h.ctx(admin), { email: "ada@acme.test" });
+      const token = sent.at(-1)!.token;
+      // Deactivate without going through setUserActive, which would also drop the link.
+      await h.driver.exec("UPDATE auth_users SET active = 0 WHERE username = 'ada@acme.test'", []);
+      await expect(h.run(magic.handlers.loginWithMagicLink, h.ctx(), { token })).rejects.toThrow(
+        signup ? "account is deactivated" : "invalid or expired link",
+      );
+    }
+  });
+});
+
+describe("legacy send payloads ({ email, token }, no requestId)", () => {
+  async function legacy(signup: boolean | undefined, email: string) {
+    const s = await setup(signup);
+    const token = "legacy-token";
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    await s.h.driver.exec("INSERT INTO auth_magic_links (tokenHash, email, expiresAt, createdAt) VALUES (?, ?, ?, ?)", [hash, email, Date.now() + 60_000, Date.now()]);
+    const send = () => s.magic.tasks.sendMagicLinkEmail!(s.h.ctx(), { email, token } as never, { id: "legacy", attempts: 1 });
+    return { ...s, send };
+  }
+
+  test("a deactivated account is not mailed the old link", async () => {
+    const { h, sent, send } = await legacy(undefined, "bob@acme.test");
+    await h.driver.exec("INSERT INTO auth_users (username, passwordHash, roles, createdAt, active) VALUES ('bob@acme.test', '', '[]', 0, 0)", []);
+    await send();
+    expect(sent).toHaveLength(0);
+  });
+
+  test("invite-only: an address with no account is not mailed the old link", async () => {
+    const { sent, send } = await legacy(false, "stranger@else.test");
+    await send();
+    expect(sent).toHaveLength(0);
+  });
+
+  test("an eligible address still gets it", async () => {
+    const { sent, send } = await legacy(undefined, "new@acme.test");
+    await send();
+    expect(sent.map((m) => m.email)).toEqual(["new@acme.test"]);
   });
 });

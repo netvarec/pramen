@@ -42,7 +42,7 @@ exact).
 
 | Area | What it does | Files |
 |---|---|---|
-| **Auth** | Verify HS256 bearer JWT (WebCrypto) → Identity; forward to DO. Client can't spoof identity. | `packages/server/src/auth.ts` |
+| **Auth** | Verify HS256 bearer JWT (WebCrypto) → Identity; forward to DO. Client can't spoof identity. `authenticateRequest` is the one implementation, shared with apps embedding the Worker (cookie sessions for SSR pages). | `packages/server/src/auth.ts`, `packages/server/src/request-auth.ts` |
 | **Schema/SDK** | `Entity()/defineSchema()` with field + relation builders; `createApp(schema)` → typed `query/mutation`. Portable, no platform dep. | `packages/server/src/sdk/{schema,app,handlers}.ts` |
 | **Typed inference** | `InferRow/WhereInput/InferInsert/InferUpdate/RelationsResult` derived from the schema; `ctx.db` fully typed. | `packages/server/src/sdk/infer.ts` |
 | **ACL** | Deny-by-default; roles/policies; row-level `where` scopes (with operators + `$identity`), field projection, relation/`directAccess` traversal, dynamic `resolve()`, write-side `set`/`validate`. Per-identity. | `packages/server/src/sdk/acl.ts`, `packages/server/src/runtime/acl.ts` |
