@@ -31,7 +31,7 @@ there are no backward-compatibility guarantees yet.
   local dev. `makeWorker` now authenticates through the same function, so the two cannot drift.
   The Durable Object detects a WebSocket upgrade with the same case-insensitive
   `isWebSocketUpgrade`. Docs: refreshing a cookie session goes through the Worker's fetch
-  in-process (naming the tenant), since `callPrivileged`'s identity cannot `refreshSession`.
+  in-process (on `main`, where the session was minted), since `callPrivileged`'s identity cannot `refreshSession`.
 
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest

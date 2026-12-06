@@ -484,8 +484,7 @@ softer: it lands on the user's next `refreshSession` (or login). Both are covere
 [Sessions & revocation](#sessions-revocation).
 
 **Custom table.** `createUserHandlers({ table })` points the same handlers at your own
-`auth_users`-shaped table, e.g. one with an extra `tenants` column for multi-tenant
-accounts. Pair it with `authPolicies({ table, prefix, adminReadFields, adminWriteFields })`
+`auth_users`-shaped table, e.g. one with an extra `department` column. Pair it with `authPolicies({ table, prefix, adminReadFields, adminWriteFields })`
 to give the instance unique policy names and to expose/permit the extra columns:
 
 ```ts
@@ -493,14 +492,15 @@ const accounts = createUserHandlers({ table: "org_accounts" });
 const policies = authPolicies({
   table: "org_accounts",
   prefix: "org",
-  adminReadFields: ["username", "roles", "email", "active", "tenants", "createdAt"],
-  adminWriteFields: ["roles", "email", "active", "tenants"],
+  adminReadFields: ["username", "roles", "email", "active", "department", "createdAt"],
+  adminWriteFields: ["roles", "email", "active", "department"],
 });
 ```
 
 The table must have a `username` PK (and, for `changeEmail`/`changePassword`,
 `email`/`passwordHash` columns); extra columns are ignored by the built-ins and
-managed by your own handlers.
+managed by your own handlers. Nothing copies an extra column into the session token, so one
+cannot grant tenant access (see [Tenancy](#tenancy)).
 
 ## Sessions & revocation
 
@@ -690,20 +690,18 @@ return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(
 `iat`, and `refreshSession` refuses a token that cannot prove it postdates the account's last
 credential change. Call the Worker's own fetch in-process instead, with the cookie's token as a
 Bearer, on the incoming request's origin (a made-up host would trip the dev-secret guard
-locally), and store the new token. Name the tenant whose users table minted the session: a
-browser navigation carries no `X-Pramen-Tenant`, so the app has to know it. Without the header
-`/rpc` routes to `main`, and `refreshSession` looks the user up in `main`'s own `auth_users`: a
-401 when no such user exists there, or, worse, a token carrying the roles of a same-named `main`
-user. The reissued token carries `sub` and `roles` only (no `tenants` claim), so a non-admin
-whose access to a tenant came from that claim loses it at the first refresh:
+locally), and store the new token. Send no `X-Pramen-Tenant`: `refreshSession` re-reads the
+user from the users table of the tenant it runs on, and a `@pramen/auth` session is minted on
+`main` (an anonymous caller may reach no other tenant, so that is where login happens). Pointing
+the refresh at another tenant would look the user up in THAT tenant's table: a 401, or the roles
+of a same-named user there:
 
 ```ts
 const pramen = createPramen(app); // the same instance whose PramenDO you export
-const TENANT = "acme"; // the tenant whose users table minted this session
 const res = await pramen.fetch(
   new Request(new URL("/rpc/refreshSession", request.url), {
     method: "POST",
-    headers: { authorization: `Bearer ${tokenFromCookie}`, "content-type": "application/json", "x-pramen-tenant": TENANT },
+    headers: { authorization: `Bearer ${tokenFromCookie}`, "content-type": "application/json" },
     body: "{}",
   }),
   env,
@@ -726,8 +724,11 @@ registry on its first touch; admins can list them at `GET /tenants`.
 
 Before reaching the DO, the Worker **authorizes the tenant** against the caller
 (`authorizeTenant` in `src/auth.ts`): by default admins may access any tenant, and
-everyone else only the tenants listed in their `tenants` claim. Customize this for
-your tenancy model (e.g. `tenant === identity.org`).
+everyone else only the tenants listed in their `tenants` claim. `@pramen/auth` never puts a
+`tenants` claim in the sessions it mints (login, magic link, OIDC, refresh), so with the
+built-in login a non-admin reaches `main` only; a `tenants` claim has to come from a token you
+sign yourself or from your IdP (verify-only, `JWKS_URL`). Customize this for your tenancy model
+(e.g. `tenant === identity.org`).
 
 ## Point-in-time recovery
 

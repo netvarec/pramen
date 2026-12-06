@@ -482,9 +482,10 @@ log) for independent single-writer serialization and storage.
   misconfiguration throw and answer a generic 500 (the message names the host).
   Refreshing a cookie session: NOT `callPrivileged` (its identity has no `iat`, which
   `refreshSession` refuses), but the Worker's own `fetch` in-process with the token as Bearer on
-  the incoming request's origin, naming the tenant (`X-Pramen-Tenant`): a navigation carries none,
-  `/rpc` then routes to `main` and `refreshSession` reads `main`'s `auth_users` (401, or a
-  same-named `main` user's roles). The reissued token has no `tenants` claim (docs: auth-and-tenancy).
+  the incoming request's origin, with NO `X-Pramen-Tenant`: `refreshSession` reads the users
+  table of the tenant it runs on, and an `@pramen/auth` session is minted on `main` (anonymous
+  can reach no other tenant). `@pramen/auth` never mints a `tenants` claim, so with the built-in
+  login a non-admin reaches `main` only (docs: auth-and-tenancy).
 - Password reset + email verification (`@pramen/auth`, opt-in): two one-time-email-token
   flows built on the magic-link machinery: mint a random token, store only its SHA-256
   **hash** + expiry in the shared `emailTokenSchema` table (`auth_email_tokens`, discriminated
