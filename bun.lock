@@ -52,7 +52,7 @@
     },
     "packages/admin": {
       "name": "@pramen/admin",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "dependencies": {
         "@podoba/react": "^0.0.50",
         "@podoba/tailwind": "^0.0.50",
@@ -70,7 +70,7 @@
     },
     "packages/analytics": {
       "name": "@pramen/analytics",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "dependencies": {
         "@pramen/server": "workspace:*",
       },
@@ -87,18 +87,18 @@
     },
     "packages/auth": {
       "name": "@pramen/auth",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "dependencies": {
         "@pramen/server": "workspace:*",
       },
     },
     "packages/client": {
       "name": "@pramen/client",
-      "version": "0.0.95",
+      "version": "0.0.96",
     },
     "packages/cms": {
       "name": "@pramen/cms",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "bin": {
         "pramen-cms": "./dist/cli.js",
       },
@@ -117,7 +117,7 @@
     },
     "packages/cms-astro": {
       "name": "@pramen/cms-astro",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "devDependencies": {
         "@pramen/cms-editor": "workspace:*",
       },
@@ -131,7 +131,7 @@
     },
     "packages/cms-editor": {
       "name": "@pramen/cms-editor",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "dependencies": {
         "@buzola/router": "^0.0.25",
         "@phosphor-icons/react": "^2.1.10",
@@ -161,7 +161,7 @@
     },
     "packages/cms-theme-gs": {
       "name": "@pramen/cms-theme-gs",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "devDependencies": {
         "@podoba/react": "0.0.70",
         "@podoba/tailwind": "0.0.70",
@@ -180,7 +180,7 @@
     },
     "packages/react": {
       "name": "@pramen/react",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "dependencies": {
         "@pramen/client": "workspace:*",
       },
@@ -190,7 +190,7 @@
     },
     "packages/server": {
       "name": "@pramen/server",
-      "version": "0.0.95",
+      "version": "0.0.96",
       "bin": {
         "pramen": "./dist/cli.js",
       },

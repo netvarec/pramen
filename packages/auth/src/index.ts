@@ -16,7 +16,7 @@
 // magicLinkSchema too). It is transport-agnostic: you supply sendEmail; pramen owns
 // the token lifecycle. See createMagicLinkAuth below.
 
-import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore } from "@pramen/server";
+import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore, revokeSessionToken } from "@pramen/server";
 import type { AppTaskMap, CellValue, HandlerContext, HandlerMap, JsonObject, JsonValue, Policy, Row, SchemaDef } from "@pramen/server";
 import { adoptableBy, assertUsersTableShape, sessionIsFrom, tableClaim, usersTable, type UsersTable } from "./users-table.js";
 export { assertUsersTableShape, USERS_TABLE_COLUMNS } from "./users-table.js";
@@ -243,6 +243,13 @@ function dummyPasswordHash(): Promise<string> {
 
 // --- HS256 token signing (matches the verifier in @pramen/server auth.ts) ---
 
+/** A fresh token id: 128 random bits, base64url (22 chars). */
+const newJti = (): string => b64url(crypto.getRandomValues(new Uint8Array(16)));
+
+/** Sign an HS256 session token. Every token gets `iat`, `exp` (now + `ttlSeconds`, default
+ * 1h) and a random `jti`, so each one can be revoked on its own (`signOut`,
+ * `revokeSessionToken`) without touching the user's other sessions; `claims` may override
+ * any of them. */
 export async function signToken(
   claims: JsonObject,
   secret: string,
@@ -250,7 +257,7 @@ export async function signToken(
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = b64urlStr(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const body = b64urlStr(JSON.stringify({ iat: now, exp: now + (opts.ttlSeconds ?? 3600), ...claims }));
+  const body = b64urlStr(JSON.stringify({ iat: now, exp: now + (opts.ttlSeconds ?? 3600), jti: newJti(), ...claims }));
   const data = `${header}.${body}`;
   const key = await crypto.subtle.importKey("raw", enc(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, enc(data));
@@ -343,7 +350,15 @@ function parseCreds(raw: JsonValue): Credentials {
  * GRANT immediately (e.g. right after a subscription checkout flips the role) with no re-login.
  * Shared by password users (`authHandlers`) and magic-link users (`createMagicLinkAuth`): both
  * store the row in the same authSchema-shaped table keyed on the immutable `username`. `ttlOf`
- * supplies each factory's own configured TTL. */
+ * supplies each factory's own configured TTL.
+ *
+ * The new token has a new `jti` (signToken mints one). The caller's old token is NOT revoked:
+ * it stays valid until its own `exp`, as before. Revoking it here would cost a KV write per
+ * refresh and break legitimate overlap: tabs sharing one token race each other's refresh, a
+ * refresh whose response is lost would lock the user out, and an open WebSocket (its identity
+ * is fixed at upgrade) would be closed 4401 on every refresh. A client that wants the old
+ * token dead calls `signOut` with it; a session stolen and already refreshed from is a job for
+ * the not-before cut (sign out everywhere), which a per-token revocation cannot reach. */
 function buildRefreshSession(ttlOf: (ctx: HandlerContext) => number, table: UsersTable) {
   return mutation(
     async (ctx) => {
@@ -361,6 +376,32 @@ function buildRefreshSession(ttlOf: (ctx: HandlerContext) => number, table: User
       const roles = JSON.parse(String(u.roles)) as string[];
       const token = await signToken({ sub: String(u.username), roles, ...tableClaim(table, ctx.store) }, secretOf(ctx), { ttlSeconds: ttlOf(ctx) });
       return { token, user: { username: String(u.username), roles } };
+    },
+    { auth: "authenticated" },
+  );
+}
+
+/** Build the `signOut` handler: an AUTHENTICATED mutation that revokes the caller's OWN current
+ * token (its `jti`) until that token's `exp`, so a stolen copy of it (a cookie, a token in a
+ * log) stops working while the user's other sessions are untouched. The Worker and every open
+ * WebSocket check it through `isIdentityRevoked`.
+ *
+ * Returns `{ revoked: true }`, or `{ revoked: false }` for a token with no `jti` (minted before
+ * pramen added the claim, or an external IdP's token without one): such a token cannot be
+ * revoked on its own and simply lives to its `exp`. Not an error, so a client's sign-out never
+ * fails on it; the client discards its token either way. A token with a `jti` but no `exp`
+ * (only an external issuer mints one) is revoked PERMANENTLY, since it would never expire.
+ *
+ * Touches no users-table row, so it is the same in every factory that exports it, unlike
+ * `refreshSession`. KV is eventually consistent: the token can keep working for up to ~60 s
+ * (a region, the signing-out one included, may serve a cached "not revoked" read). */
+function buildSignOut() {
+  return mutation(
+    async (ctx) => {
+      const userId = requireUserId(ctx);
+      const exp = ctx.identity?.exp;
+      const until = typeof exp === "number" && Number.isFinite(exp) ? exp : undefined; // undefined: permanent
+      return { revoked: await revokeSessionToken(ctx.kv, userId, ctx.identity?.jti, until) };
     },
     { auth: "authenticated" },
   );
@@ -535,6 +576,10 @@ export function createAuthHandlers(opts: AuthHandlerOptions = {}) {
     // TTL (AUTH_SESSION_TTL_SECONDS). Lets a short TTL bound revocation lag without logging
     // the user out, and picks up role grants without re-login. See buildRefreshSession.
     refreshSession: buildRefreshSession(envSessionTtl, table),
+
+    // Revoke the caller's own current token (its `jti`) until its `exp`; other sessions of the
+    // same user keep working. See buildSignOut.
+    signOut: buildSignOut(),
   };
 }
 
@@ -694,6 +739,15 @@ export interface MagicLinkOptions {
   sessionTtlSeconds?: number;
   /** Roles assigned when a magic-link login first creates the user. Default `["user"]`. */
   defaultRoles?: string[];
+  /** Whether a magic link may create an account. Default `true`: `loginWithMagicLink` creates a
+   * row for an address that has none. `false` is invite-only: `requestMagicLink` records and
+   * sends nothing unless an ACTIVE row already exists under that address (`inviteUser` creates
+   * one), and `loginWithMagicLink` refuses a link whose row is gone with the same opaque
+   * "invalid or expired link". Either way the request answers `{ ok: true }`, so it says
+   * nothing about which addresses have accounts. With `defaultRoles: []` an unknown address
+   * already gets no access; this also stops the app mailing arbitrary addresses and leaves no
+   * empty rows behind. */
+  signup?: boolean;
   /** Users table, default `auth_users`. Pass the same `table` as `createAuthHandlers`: both
    * export a `refreshSession`, and whichever is spread last serves every caller. */
   table?: string;
@@ -745,7 +799,8 @@ async function inCooldown(ctx: HandlerContext, table: TokenTable, where: string,
  *
  * You MUST spread `magicLink.tasks` into your app's task map. Without it, no link
  * is ever minted and the email never sends (the drainer retries then dead-letters).
- * Both handlers are anonymous and gate nothing; the token is the capability. */
+ * Both handlers are anonymous; the token is the capability. With `signup: false` they
+ * serve only the accounts that already exist (see {@link MagicLinkOptions.signup}). */
 export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
   const linkTtlMs = (opts.linkTtlSeconds ?? 900) * 1000;
   const configuredTtl = declareSessionTtl(opts.sessionTtlSeconds);
@@ -753,6 +808,26 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
   const defaultRoles = opts.defaultRoles ?? DEFAULT_ROLES;
   const table = usersTable(opts.table);
   const cooldownMs = resendCooldownMs(opts.resendCooldownSeconds);
+  // Validated like resendCooldownSeconds: a string from config ("false") is truthy, and reading it
+  // as "signup allowed" would quietly open an app its operator believes is invite-only.
+  if (opts.signup !== undefined && typeof opts.signup !== "boolean") {
+    throw new Error(`@pramen/auth: signup must be a boolean, got ${JSON.stringify(opts.signup)}`);
+  }
+  const signup = opts.signup ?? true;
+
+  /** Whether `email` may be sent a link: a deactivated account (a deleted one is an inactive
+   * tombstone) never, a row the address owner cannot take (a password signup named after the
+   * address that never proved it, see adoptableBy) never, a missing one only when links may sign
+   * up. Without the adoptability check a stranger's `signup({ username: victim })` counted as an
+   * invitation, and the app mailed the victim links that login then refused. Asked at request time and
+   * again by the send task right before it mints, so an account deactivated or deleted in
+   * between gets nothing (the reset flow re-checks the same way). One SELECT by primary key.
+   * An address that fails it skips the writes, so timing (not the answer) tells the two apart,
+   * the same gap requestPasswordReset has; documented, not padded (auth-and-tenancy.md). */
+  async function mayReceiveLink(ctx: HandlerContext, email: string): Promise<boolean> {
+    const rows = await ctx.db.exec(`SELECT active, passwordHash, email, emailVerified FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
+    return rows[0] ? isActive(rows[0].active) && adoptableBy(rows[0], email) : signup;
+  }
 
   /** Revoke every link for `email` (only the latest request works), record the new
    * request as pending and enqueue its send. The task mints the token (see above). */
@@ -778,9 +853,14 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
     // take the same `table`.
     refreshSession: buildRefreshSession(sessionTtl, table),
 
+    // Revoke the caller's own current token. Identical to authHandlers' (it touches no row), so
+    // which one is spread last does not matter.
+    signOut: buildSignOut(),
+
     /** Admin-only: create a passwordless user with the given roles (defaults if omitted)
      * and email them a fresh magic link. Idempotent: inviting an existing user just
      * resends the link and leaves their roles alone (admin uses setUserRoles for changes).
+     * A deactivated or deleted account is refused (400): reactivate it first.
      * Piggybacks on the sendMagicLinkEmail task, so the send happens outside the
      * mutation's storage transaction. */
     inviteUser: mutation(
@@ -793,12 +873,17 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
         const now = Date.now();
         // Existence check on username (== email, per magic-link convention); a re-invite
         // MUST NOT overwrite roles; that's setUserRoles's job.
-        const existing = await ctx.db.exec(`SELECT username, passwordHash, email, emailVerified FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
+        const existing = await ctx.db.exec(`SELECT username, passwordHash, email, emailVerified, active FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
         // The link this sends would sign its recipient into that row, together with whoever
         // set its password without proving the address (see adoptableBy). An admin resolves
         // it by deleting the row; granting it roles first would hand them to the squatter.
         if (existing[0] && !adoptableBy(existing[0], email)) {
           throw new BadRequest("an account with a password already uses this address as its username without having confirmed it; delete it before inviting");
+        }
+        // The send task would drop the link (see mayReceiveLink) and login would refuse it, so
+        // say so instead of answering ok for an email that never goes out.
+        if (existing[0] && !isActive(existing[0].active)) {
+          throw new BadRequest("this account is deactivated or deleted; reactivate it before inviting");
         }
         if (existing.length === 0) {
           // Same shape as loginWithMagicLink's find-or-create path: username-only, no
@@ -823,11 +908,17 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
 
     requestMagicLink: mutation(
       async (ctx, input: { email: string }) => {
-        // Same answer inside the cooldown: the response must not say whether a link went out.
+        // Same answer for an address that may not receive a link (no account under
+        // `signup: false`, a deactivated one always) and inside the cooldown: the response
+        // must not say whether a link went out. Nothing is recorded for such an address, and
+        // the email itself goes out from a task after commit, never inline.
         // Only an UNREDEEMED link holds the next one back: a redeemed one proves its recipient
         // got it (signing in on a second device is not mail-bombing), and whoever floods an
         // address cannot redeem what lands in it.
-        if (!(await inCooldown(ctx, "auth_magic_links", "email = ? AND consumedAt IS NULL", [input.email], cooldownMs))) {
+        if (
+          (await mayReceiveLink(ctx, input.email)) &&
+          !(await inCooldown(ctx, "auth_magic_links", "email = ? AND consumedAt IS NULL", [input.email], cooldownMs))
+        ) {
           await requestLink(ctx, input.email);
         }
         return { ok: true };
@@ -866,9 +957,14 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
           if (!adoptableBy(existing[0], email)) {
             throw new Unauthorized("an account with a password already uses this address without having confirmed it; sign in with its password or ask an administrator");
           }
-          if (!isActive(existing[0].active)) throw new Unauthorized("account is deactivated");
+          // Invite-only promises one opaque refusal: naming the deactivation would confirm the
+          // account exists and was disabled to whoever holds a forwarded or pre-deactivation link.
+          if (!isActive(existing[0].active)) throw new Unauthorized(signup ? "account is deactivated" : "invalid or expired link");
           roles = JSON.parse(String(existing[0].roles)) as string[];
         } else {
+          // Invite-only: a link whose row is gone (deleted outright since the request) creates
+          // nothing. The same opaque answer as a bad token, so it does not confirm the address.
+          if (!signup) throw new Unauthorized("invalid or expired link");
           roles = defaultRoles;
           await ctx.db.exec(
             `INSERT INTO ${table.sql} (username, passwordHash, roles, createdAt) VALUES (?, ?, ?, ?)`,
@@ -908,7 +1004,17 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
     sendMagicLinkEmail: async (ctx, payload) => {
       const { email, requestId, token: legacy } = payload as SendPayload;
       if (requestId === undefined) {
-        if (legacy !== undefined && (await legacyTokenIsLive(ctx, "auth_magic_links", legacy))) await opts.sendEmail(ctx, { email, token: legacy });
+        // Same eligibility re-check as below: an old-format row still in the outbox must not mail
+        // an account deactivated (or an address uninvited) since it was enqueued.
+        if (legacy !== undefined && (await legacyTokenIsLive(ctx, "auth_magic_links", legacy)) && (await mayReceiveLink(ctx, email))) {
+          await opts.sendEmail(ctx, { email, token: legacy });
+        }
+        return;
+      }
+      // Re-checked here, right before minting: the account may have been deactivated or
+      // deleted since the request. The pending row is dropped, so it can never be minted later.
+      if (!(await mayReceiveLink(ctx, email))) {
+        await ctx.db.exec("DELETE FROM auth_magic_links WHERE requestId = ?", requestId);
         return;
       }
       const token = await mintForRequest(ctx, "auth_magic_links", requestId, Date.now() + linkTtlMs);
@@ -946,6 +1052,10 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
 //  - Credential epoch (revokes only what came BEFORE): a password reset or change and a
 //    deletion stamp `credentialsChangedAt` and a KV notBefore entry (`setSessionNotBefore`), so
 //    refreshSession and the Worker refuse any token issued earlier while a fresh login works.
+//  - Per-session revocation (one token): every token signToken mints carries a random `jti`;
+//    `signOut` (authHandlers / createMagicLinkAuth) writes `authRevokedJti:<sha256(sub, jti)>`
+//    via `revokeSessionToken`, self-expiring at the token's `exp`, and the Worker and the DO refuse
+//    that token (and only it) through `isIdentityRevoked`.
 
 /** SQLite has no bool: `active` is stored 0/1 (NULL on a pre-column row = active). */
 function isActive(v: CellValue): boolean {
@@ -983,6 +1093,23 @@ const usersDb = (ctx: HandlerContext): UsersDb => ctx.db as UsersDb;
  * handler map and gate it with the matching `authPolicies({ table })`. The table must
  * have a `username` primary key and (for changeEmail/changePassword) `email`/
  * `passwordHash` columns. */
+/** Drop every emailed sign-in credential for `username`: its magic links (a magic-link username
+ * IS the address) and its password-reset tokens. Called on deactivation and deletion: a link
+ * mailed before either would otherwise work again if the account is reactivated inside the
+ * link's TTL, and neither request handler revokes them for an inactive account any more (both
+ * record nothing for one). Verify tokens are left alone: redeeming one only stamps the address
+ * the row already holds as proven, and grants no session or password.
+ * Each table exists only where the app spread its schema (`magicLinkSchema`,
+ * `emailTokenSchema`), so they are probed first rather than failing a statement inside the
+ * mutation's transaction. */
+async function revokeEmailedLinks(ctx: HandlerContext, username: string): Promise<void> {
+  const tables = new Set(
+    (await ctx.db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('auth_magic_links', 'auth_email_tokens')")).map((r) => String(r.name)),
+  );
+  if (tables.has("auth_magic_links")) await ctx.db.exec("DELETE FROM auth_magic_links WHERE email = ?", username);
+  if (tables.has("auth_email_tokens")) await ctx.db.exec("DELETE FROM auth_email_tokens WHERE purpose = ? AND username = ?", PURPOSE_RESET, username);
+}
+
 export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } = {}) {
   const users = usersTable(opts.table);
   const table = users.name;
@@ -1022,7 +1149,9 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
      * refreshSession, AND revokes OUTSTANDING tokens immediately via the KV denylist (the
      * Worker fails them closed), so revocation no longer waits out the token TTL. The
      * denylist entry self-expires at the longest session TTL. Reactivating LIFTS the entry (it is
-     * username-scoped, so a stale entry would otherwise lock out even a fresh login). */
+     * username-scoped, so a stale entry would otherwise lock out even a fresh login).
+   * Deactivating also deletes the account's magic links and reset tokens (revokeEmailedLinks),
+   * so a reactivation never revives one mailed before it. */
     setUserActive: mutation(async (ctx, input: { username: string; active: boolean }) => {
       if (typeof input?.username !== "string" || input.username.length === 0) throw new BadRequest("username is required");
       if (typeof input?.active !== "boolean") throw new BadRequest("active must be a boolean");
@@ -1032,8 +1161,10 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       const updated = await usersDb(ctx).update(table, input.username, { active: input.active });
       if (!updated) throw new BadRequest("user not found");
       // KV is not part of the mutation's transaction, so do it after the update succeeds.
-      if (input.active === false) await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
-      else await allowSession(ctx.kv, input.username);
+      if (input.active === false) {
+        await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
+        await revokeEmailedLinks(ctx, input.username);
+      } else await allowSession(ctx.kv, input.username);
       return updated;
     }),
 
@@ -1048,7 +1179,8 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
      * is taken" / "account is deactivated"), and its email is released for a new account.
      *
      * So the write is an UPDATE of `active`: the admin UPDATE policy authorizes it, not the
-     * delete policy (`authPolicies().admin` grants both; a custom ACL must too). */
+     * delete policy (`authPolicies().admin` grants both; a custom ACL must too). Its magic links
+   * and reset tokens are deleted too (revokeEmailedLinks). */
     deleteUser: mutation(async (ctx, input: { username: string }) => {
       if (typeof input?.username !== "string" || input.username.length === 0) throw new BadRequest("username is required");
       if (input.username === ctx.identity?.userId) throw new BadRequest("cannot delete your own account");
@@ -1057,6 +1189,7 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       // Revoke at once, before anything else can fail: on D1 the deactivation above has already
       // committed, and a deactivated user whose sessions still work is the worst place to stop.
       await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
+      await revokeEmailedLinks(ctx, input.username);
       // Only after the ACL'd write succeeded. Raw because none of these columns is (or should
       // be) writable through the admin policy; it only ever clears them. Pending reset and
       // verify links die with the email (both require it to still be the row's address).

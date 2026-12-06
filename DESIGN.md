@@ -429,7 +429,11 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       `exp` per message** (identity is fixed at upgrade, so a hibernating socket would otherwise outlive its
       TTL): error frame + close 4401, and expired sockets are dropped from the broadcast path. `Identity`
       carries `exp` (a STANDARD claim, so it needed explicit plumbing past the custom-claim passthrough);
-      synthetic `callPrivileged` identities have none and are never expired.
+      synthetic `callPrivileged` identities have none and are never expired. **Per-session revocation**:
+      every minted token carries a random `jti` (on `Identity` too); `signOut` (authenticated) writes
+      `authRevokedJti:<sha256(sub, jti)>` via `revokeSessionToken`, self-expiring at the token's `exp`, and
+      `isIdentityRevoked` (the single chokepoint the Worker and the DO share) refuses that token only.
+      `refreshSession` mints a new `jti` without revoking the old one.
 - [x] Relation-aware `where` (query + ACL): a `where` key naming a relation takes a nested clause over
       the related entity (`{ owner: { name: "Alice" } }`), compiled to a subquery: belongsTo →
       `fk IN (SELECT pk FROM target WHERE …)`, hasMany → `pk IN (SELECT fk FROM target WHERE …)`, via a

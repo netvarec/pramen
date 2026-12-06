@@ -33,6 +33,32 @@ there are no backward-compatibility guarantees yet.
   `isWebSocketUpgrade`. Docs: refreshing a cookie session goes through the Worker's fetch
   in-process (on `main`, where the session was minted), since `callPrivileged`'s identity cannot `refreshSession`.
 
+- **Invite-only magic links: `createMagicLinkAuth({ signup: false })` (`@pramen/auth`).**
+  `requestMagicLink` records and sends nothing unless an active account already exists under
+  the address (still answering `{ ok: true }`), the send task checks again right before it
+  mints, and `loginWithMagicLink` never creates an account (a link whose row is gone gets the
+  same `invalid or expired link` 401, and so does a valid link for a deactivated account, so
+  the refusal never confirms one exists). Accounts come from `inviteUser`. A non-boolean
+  `signup` (say the string `"false"` from config) throws at construction instead of reading as
+  "signup allowed". Default `true`: nothing changes. `defaultRoles: []` already denied an unknown address access; this also stops the app
+  mailing arbitrary addresses and leaves no empty rows.
+
+- **Per-session revocation: `signOut` and `jti` (`@pramen/auth`, `@pramen/server`).** Every
+  token `signToken` mints carries a random `jti`, carried on `Identity`. The new authenticated
+  **`signOut`** handler (in `authHandlers` and `createMagicLinkAuth`) revokes the caller's own
+  token until its `exp`, while the user's other sessions keep working: "sign out this device"
+  or "kill the leaked cookie" no longer means signing out everywhere or waiting for the TTL. The
+  check lives in `isIdentityRevoked`, so the Worker (HTTP, the WebSocket upgrade, both stores)
+  and an open socket (per frame and per push) all refuse a signed-out token. New helpers
+  `revokeSessionToken(kv, sub, jti, untilExp?)` and `isTokenRevoked(kv, sub, jti)` from
+  `@pramen/server`; the KV key is a SHA-256 of (sub, jti), so an issuer's short or predictable
+  `jti` cannot collide across users. Tokens without a `jti` stay valid (`signOut` answers
+  `{ revoked: false }`); an exp-less token with one is revoked permanently; `refreshSession`
+  mints a new `jti` and does not revoke the old token. **Cost:** one more KV read per
+  authenticated request, per socket frame and per broadcast lookup, in parallel with the
+  existing denylist and not-before reads (no added latency, but ~+50% KV reads, which a chatty
+  socket feels most). KV propagation: a signed-out token can keep working for up to ~60 s.
+
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**
@@ -129,6 +155,21 @@ there are no backward-compatibility guarantees yet.
   Purging either row of such a leftover pair still deletes the shared file, as before.
 
 ### Changed
+
+- **A deactivated account is sent no magic link (`@pramen/auth`).** `requestMagicLink` records
+  nothing for it, and the send task drops a request whose account was deactivated or deleted
+  after it was made (login refused such a link anyway). The same goes for a row the address
+  owner could not take over (a password signup named after the address that never confirmed it):
+  before, anyone could `signup({ username: victim })` and then have the app mail the victim
+  links login would refuse, which in invite-only mode also counted as an invitation. An
+  old-format send task (`{ email, token }`, still in an outbox from before #73) is re-checked
+  the same way. `setUserActive(false)` and `deleteUser` delete the account's magic links and
+  password-reset tokens, so a link mailed before the deactivation no longer works again after a
+  reactivation inside its TTL (for magic links a later request used to revoke it, and for an
+  inactive account a request now records nothing; a reset link always survived a
+  deactivate/reactivate cycle and could set a new password). Verify tokens are kept: they only
+  confirm the address the row already holds. `inviteUser` on a deactivated or
+  deleted account is now a 400 instead of `{ ok: true }` for an email that would never go out.
 
 - **The open page lights its content type in the nav (`@pramen/cms-editor`).** On a deployment
   split by content type, `/pages/:id` used to light nothing; it now lights `type:<slug>` once the
