@@ -8,14 +8,15 @@
 //  - JWKS_URL without AUTH_AUDIENCE + AUTH_ISSUER: a token the same IdP minted for any other
 //    client or directory authenticated, roles claim included. Refused the same way.
 //
-// Plus the not-before KV helpers, callPrivileged's identity on the DO path, and
-// `authenticateRequest` + the session cookie helpers (the Worker's verification for an app
-// embedding pramen), including how such an app refreshes a cookie session.
+// Plus the not-before KV helpers, per-session (jti) revocation through the real Worker,
+// callPrivileged's identity on the DO path, and `authenticateRequest` + the session cookie
+// helpers (the Worker's verification for an app embedding pramen), including how such an
+// app refreshes a cookie session.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { isLocalHost, makeWorker, misconfiguration, callPrivileged, type Env } from "../packages/server/src/worker";
 import { DEV_FILES_SECRET, DEV_SECRET, signDevToken } from "../packages/server/src/runtime/dev-token";
-import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession } from "../packages/server/src/runtime/kv";
+import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession, revokeSessionToken, isTokenRevoked } from "../packages/server/src/runtime/kv";
 import { authenticateRequest, clearSessionCookie, DEFAULT_SESSION_COOKIE, isWebSocketUpgrade, jwksCacheKey, sessionCookie, sessionCookieName, strategyFor } from "../packages/server/src/request-auth";
 import { authHandlers } from "../packages/auth/src/index";
 import { claims, harness, SECRET as AUTH_TEST_SECRET } from "./secfix-auth-harness";
@@ -221,6 +222,78 @@ describe("session not-before", () => {
   });
 });
 
+// --- per-session revocation (jti) ------------------------------------------------
+
+describe("per-session revocation (jti)", () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+
+  test("the entry lives exactly as long as the token, clamped to KV's 60s minimum; expired writes nothing; no exp is permanent", async () => {
+    const puts: { key: string; opts: unknown }[] = [];
+    const kv = new Kv({ ...makeKv(), put: async (key: string, _v: string, o?: unknown) => void puts.push({ key, opts: o }) } as never);
+    expect(await revokeSessionToken(kv, "ada", "j-long", nowS() + 1800)).toBe(true);
+    expect(await revokeSessionToken(kv, "ada", "j-short", nowS() + 5)).toBe(true);
+    expect(await revokeSessionToken(kv, "ada", "j-dead", nowS() - 1)).toBe(true); // already dead: nothing to write
+    expect(await revokeSessionToken(kv, "ada", "j-forever")).toBe(true);
+    expect(puts).toHaveLength(3);
+    const ttl0 = (puts[0]!.opts as { expirationTtl: number }).expirationTtl;
+    expect(ttl0).toBeGreaterThanOrEqual(1799);
+    expect(ttl0).toBeLessThanOrEqual(1800);
+    expect(puts[1]!.opts).toEqual({ expirationTtl: 60 });
+    expect(puts[2]!.opts).toBeUndefined(); // exp-less token: permanent entry
+    // Fixed-length key: a hash of (sub, jti), never the raw jti.
+    for (const p of puts) expect(p.key).toMatch(/^app:authRevokedJti:[0-9a-f]{64}$/);
+  });
+
+  test("isTokenRevoked: only that user's revoked jti; nothing to look up without a sub or jti; any jti length", async () => {
+    const kv = new Kv(makeKv() as never);
+    await revokeSessionToken(kv, "ada", "j1", nowS() + 3600);
+    expect(await isTokenRevoked(kv, "ada", "j1")).toBe(true);
+    expect(await isTokenRevoked(kv, "ada", "j2")).toBe(false);
+    // The same jti from another user (an issuer with short or predictable ids) is not revoked.
+    expect(await isTokenRevoked(kv, "bob", "j1")).toBe(false);
+    expect(await isTokenRevoked(kv, "ada", undefined)).toBe(false);
+    expect(await isTokenRevoked(kv, "ada", "")).toBe(false);
+    expect(await isTokenRevoked(kv, "ada", 42)).toBe(false);
+    expect(await isTokenRevoked(kv, undefined, "j1")).toBe(false);
+    // No sub or jti: nothing written, a quiet false (so identity fields can be passed straight in).
+    expect(await revokeSessionToken(kv, "ada", undefined, nowS() + 3600)).toBe(false);
+    expect(await revokeSessionToken(kv, undefined, "j9", nowS() + 3600)).toBe(false);
+    expect(await revokeSessionToken(kv, "ada", "", nowS() + 3600)).toBe(false);
+    // A jti far past KV's 512-byte key limit still works: the key is a fixed-length hash.
+    const huge = "x".repeat(4096);
+    await revokeSessionToken(kv, "ada", huge, nowS() + 3600);
+    expect(await isTokenRevoked(kv, "ada", huge)).toBe(true);
+  });
+
+  test("isIdentityRevoked: the revoked session only, never the same user's other sessions or a jti-less token", async () => {
+    const kv = new Kv(makeKv() as never);
+    await revokeSessionToken(kv, "ada", "phone", nowS() + 3600);
+    expect(await isIdentityRevoked(kv, { userId: "bob", iat: 1000, jti: "phone" })).toBe(false);
+    expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000, jti: "phone" })).toBe(true);
+    expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000, jti: "laptop" })).toBe(false);
+    expect(await isIdentityRevoked(kv, { userId: "ada", iat: 1000 })).toBe(false);
+  });
+
+  test("through the Worker: a revoked jti is 401 'session revoked'; the same user's other token and a jti-less token still serve", async () => {
+    const SECRET = "a-real-production-secret-value";
+    const KV = makeKv();
+    const env = { AUTH_SECRET: SECRET, KV };
+    const exp = nowS() + 3600;
+    const phone = await signDevToken({ sub: "ada", roles: ["user"], jti: "phone", exp }, SECRET);
+    const laptop = await signDevToken({ sub: "ada", roles: ["user"], jti: "laptop", exp }, SECRET);
+    const legacy = await signDevToken({ sub: "ada", roles: ["user"], exp }, SECRET);
+    const rpc = (t: string) => hit(env, "https://app.example.com/rpc/anything", { method: "POST", body: "{}", headers: { authorization: `Bearer ${t}` } });
+
+    expect((await rpc(phone)).status).toBe(200);
+    await revokeSessionToken(new Kv(KV as never), "ada", "phone", exp);
+    const revoked = await rpc(phone);
+    expect(revoked.status).toBe(401);
+    expect(revoked.body).toEqual({ ok: false, error: "session revoked", code: "unauthorized" });
+    expect((await rpc(laptop)).status).toBe(200);
+    expect((await rpc(legacy)).status).toBe(200);
+  });
+});
+
 // --- callPrivileged identity (DO path) -------------------------------------------
 
 describe("callPrivileged identity on the DO path", () => {
@@ -281,6 +354,15 @@ describe("authenticateRequest", () => {
     expect(stale).toEqual({ identity: null, rejected: false, revoked: true, via: "cookie" });
     const fresh = await authenticateRequest(cookieReq(await sign({ sub: "ada", iat: now })), envWith(kv), { cookie: DEFAULT_SESSION_COOKIE });
     expect(fresh.identity?.userId).toBe("ada");
+  });
+
+  test("without a KV binding a verified token throws a clear error; anonymous needs no KV", async () => {
+    const noKv = { AUTH_SECRET: SECRET } as unknown as Env;
+    expect((await authenticateRequest(new Request(`${ORIGIN}/`), noKv, { cookie: DEFAULT_SESSION_COOKIE })).via).toBeNull();
+    // An unverifiable token is decided before revocation, so it needs no KV either.
+    expect((await authenticateRequest(cookieReq("not-a-jwt"), noKv, { cookie: DEFAULT_SESSION_COOKIE })).reason).toBe("invalid");
+    const token = await sign({ sub: "ada" });
+    await expect(authenticateRequest(cookieReq(token), noKv, { cookie: DEFAULT_SESSION_COOKIE })).rejects.toThrow(/KV binding/);
   });
 
   test("a forged or expired cookie is rejected as invalid, never anonymous", async () => {
@@ -411,37 +493,48 @@ describe("session cookie helpers", () => {
 
   test("HttpOnly, Secure, Path=/, SameSite=Lax under __Host-, Max-Age from the token's exp", () => {
     const exp = Math.floor(Date.now() / 1000) + 900;
-    const c = sessionCookie(jwt(exp), { request: https });
+    const c = sessionCookie(jwt(exp), { request: https, env: {} });
     expect(c).toMatch(/^__Host-pramen=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Secure; Max-Age=(899|900)$/);
-    expect(sessionCookie(jwt(exp), { request: https, maxAge: 60, name: "__Host-site" })).toBe(`__Host-site=${jwt(exp)}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=60`);
-    expect(sessionCookie(jwt(), { request: https })).not.toContain("Max-Age"); // no exp: browser session
-    expect(clearSessionCookie({ request: https })).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+    expect(sessionCookie(jwt(exp), { request: https, env: {}, maxAge: 60, name: "__Host-site" })).toBe(`__Host-site=${jwt(exp)}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=60`);
+    expect(sessionCookie(jwt(), { request: https, env: {} })).not.toContain("Max-Age"); // no exp: browser session
+    expect(clearSessionCookie({ request: https, env: {} })).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
   });
 
   test("plain-http local dev drops Secure and __Host-; a plain-http public host keeps both", () => {
     const lanDev = { PRAMEN_DEV_ALLOW_LAN: "true" };
-    for (const [req, env] of [[local, undefined], [lan, lanDev]] as const) {
+    for (const [req, env] of [[local, {}], [lan, lanDev]] as const) {
       expect(sessionCookie(jwt(), { request: req, env })).toBe(`pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax`);
       expect(clearSessionCookie({ request: req, env })).toBe("pramen=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
       expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, env)).toBe("pramen");
     }
-    expect(sessionCookie(jwt(), { request: plainProd })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+    expect(sessionCookie(jwt(), { request: plainProd, env: {} })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
   });
 
   test("a private-network host is local only under PRAMEN_DEV_ALLOW_LAN, like the deployment guard", () => {
     // A proxy forwarding to http://10.x or *.local must not downgrade a production cookie.
     for (const url of ["http://192.168.1.20:4321/", "http://10.0.0.5/", "http://box.local/"]) {
       const req = new Request(url);
-      expect(sessionCookie(jwt(), { request: req })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
+      expect(sessionCookie(jwt(), { request: req, env: {} })).toBe(`__Host-pramen=${jwt()}; Path=/; HttpOnly; SameSite=Lax; Secure`);
       expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, { PRAMEN_DEV_ALLOW_LAN: "false" })).toBe("__Host-pramen");
       expect(sessionCookieName(DEFAULT_SESSION_COOKIE, req, { PRAMEN_DEV_ALLOW_LAN: "true" })).toBe("pramen");
     }
   });
 
   test("refuses a value or name that would inject attributes", () => {
-    expect(() => sessionCookie("a.b.c; Domain=evil.example", { request: https })).toThrow();
-    expect(() => sessionCookie(jwt(), { request: https, name: "x; Path=/admin" })).toThrow();
-    expect(() => clearSessionCookie({ request: https, name: "bad name" })).toThrow();
+    expect(() => sessionCookie("a.b.c; Domain=evil.example", { request: https, env: {} })).toThrow();
+    expect(() => sessionCookie(jwt(), { request: https, env: {}, name: "x; Path=/admin" })).toThrow();
+    expect(() => clearSessionCookie({ request: https, env: {}, name: "bad name" })).toThrow();
+  });
+
+  test("refuses a value that is not a signed JWT, and a non-finite maxAge", () => {
+    for (const bad of ["opaque", "a.b", "a.b.", "a..c", "a.b.c.d"]) {
+      expect(() => sessionCookie(bad, { request: https, env: {} })).toThrow(/JWT/);
+    }
+    // `Number(env.UNSET)` is NaN: printed as `Max-Age=NaN`, which browsers ignore.
+    for (const maxAge of [NaN, Infinity, -Infinity]) {
+      expect(() => sessionCookie(jwt(), { request: https, env: {}, maxAge })).toThrow(/maxAge/);
+    }
+    expect(sessionCookie(jwt(), { request: https, env: {}, maxAge: -5 })).toEndWith("; Max-Age=0");
   });
 });
 

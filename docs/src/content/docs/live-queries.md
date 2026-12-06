@@ -52,12 +52,13 @@ re-checks the token's `exp` on every message: an expired socket gets an `unautho
 error frame, is closed with code **4401**, and stops receiving pushes.
 
 Revocation is re-checked the same way. Revoking a user (deactivate/delete, or a
-`setSessionNotBefore` newer than the token's `iat`) closes the upgrade `4401` at once (bearer
-or cookie alike; a browser cannot read a refused upgrade's status), and an
+`setSessionNotBefore` newer than the token's `iat`) or one session (`signOut`, which
+revokes the token's `jti`) closes the upgrade `4401` at once (bearer or cookie alike; a
+browser cannot read a refused upgrade's status), and an
 **already-open** socket is refused on its next frame (`unauthorized`, "session revoked")
 and closed **4401** before it receives another push. Waiting for the client to reconnect
 would not be enough: the revoked client is the one that decides when to reconnect. The
-DO reads the same KV entries as the Worker (one lookup per frame, and one per user per
+DO reads the same KV entries as the Worker (one lookup per frame, and one per session per
 broadcast), so the usual KV propagation delay applies.
 
 Treat 4401 as "re-authenticate, then reconnect". Calling `setToken` on

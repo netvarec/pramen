@@ -9,8 +9,7 @@
 // roles to an arbitrary table through an ACL-bypassing `exec`.
 
 import { describe, expect, test } from "bun:test";
-import { HmacStrategy, isSystemRole, SYSTEM_ROLE_PREFIX } from "../packages/server/src/auth";
-import { resolveIdentity } from "../packages/server/src/auth";
+import { HmacStrategy, isSystemRole, SYSTEM_ROLE_PREFIX, verifySession } from "../packages/server/src/auth";
 import { OIDC_SYSTEM_ROLE, oidcHandlers, OIDC_UPSERT_HANDLER } from "../packages/auth/src/oidc";
 import { authorizeHandler, type HandlerAuth } from "../packages/server/src/sdk/handlers";
 import { sign } from "../scripts/jwt";
@@ -19,7 +18,7 @@ const SECRET = "a-sufficiently-long-test-secret";
 
 const identityFor = async (claims: Record<string, unknown>) => {
   const jwt = await sign(claims, SECRET);
-  return resolveIdentity(new Request("https://x/", { headers: { authorization: `Bearer ${jwt}` } }), new HmacStrategy(SECRET));
+  return verifySession(jwt, new HmacStrategy(SECRET));
 };
 
 describe("the reserved prefix", () => {

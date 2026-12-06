@@ -174,19 +174,23 @@ export type LocalDevEnv = Pick<Env, "PRAMEN_DEV_ALLOW_LAN">;
  * the LAN opt-in, a proxy forwarding to `http://10.x` or `*.local` would otherwise downgrade a
  * production cookie. `request.url` must be the URL the BROWSER used (what Cloudflare hands a
  * Worker); an app that rewrites it to an internal address gets the wrong answer here. */
-const insecureLocal = (url: URL, env?: LocalDevEnv): boolean =>
-  url.protocol === "http:" && isLocalHost(url.hostname, { lan: env?.PRAMEN_DEV_ALLOW_LAN === "true" });
+const insecureLocal = (url: URL, env: LocalDevEnv): boolean =>
+  url.protocol === "http:" && isLocalHost(url.hostname, { lan: env.PRAMEN_DEV_ALLOW_LAN === "true" });
 
 /** The name a session cookie actually has on this request: `name` itself, or on plain-http
  * local dev (see `insecureLocal`) the same name without its `__Host-`/`__Secure-` prefix (which
  * requires `Secure`). Setting, clearing and reading all go through this, so they always agree.
- * Pass the env when it may set `PRAMEN_DEV_ALLOW_LAN`. */
-export function sessionCookieName(name: string, request: Request, env?: LocalDevEnv): string {
+ * The env is REQUIRED (pass the Worker's env): `authenticateRequest` reads with it, so a setter
+ * that left it out would name the cookie differently under `PRAMEN_DEV_ALLOW_LAN=true`. */
+export function sessionCookieName(name: string, request: Request, env: LocalDevEnv): string {
   return insecureLocal(new URL(request.url), env) ? name.replace(/^__(Host|Secure)-/, "") : name;
 }
 
-/** A cookie value from the request's `Cookie` header, or null. The first occurrence wins.
- * Not URL-decoded: a JWT is base64url and dots, so it needs no decoding, and decoding a
+/** A cookie value from the request's `Cookie` header, or null. The first occurrence wins,
+ * which is safe only for a `__Host-` name: a browser refuses a `__Host-` cookie with a `Domain`
+ * or a `Path` other than `/`, so no sibling subdomain can plant one. Under any other name a
+ * sibling can set the same name with `Domain=<parent>` and a longer `Path`, which the browser
+ * sends FIRST (cookie tossing: the victim browses as the attacker). Not URL-decoded: a JWT is base64url and dots, so it needs no decoding, and decoding a
  * malformed `%` would throw. */
 function readCookie(request: Request, name: string): string | null {
   const raw = request.headers.get("cookie");
@@ -201,7 +205,8 @@ function readCookie(request: Request, name: string): string | null {
 
 export interface AuthenticateRequestOptions {
   /** Also accept a session from this cookie (e.g. {@link DEFAULT_SESSION_COOKIE}). Unset: the
-   * `Authorization: Bearer` header only. */
+   * `Authorization: Bearer` header only. Use a `__Host-` name: under any other name a sibling
+   * subdomain can plant a cookie that is read in place of yours (see `readCookie`). */
   cookie?: string;
   /** Refuse a cookie session on EVERY method unless the request is same-origin, not only on
    * unsafe ones. For an API where a GET can reach a state change (the Worker's /rpc). An app
@@ -226,8 +231,10 @@ export interface RequestAuth {
   via: "bearer" | "cookie" | null;
   /** Why it was `rejected`: `"invalid"` (the token did not verify: expired, forged, a rotated
    * key) or `"cross_origin"` (a cookie on a request that did not come from this origin).
-   * Clear the cookie for `"invalid"` (and for `revoked`); NOT for `"cross_origin"`, or any
-   * other site could sign the user out by posting at you. */
+   * Clear the cookie only when `via === "cookie"` (for `"invalid"` and for `revoked`): a bad
+   * BEARER says nothing about the cookie, and clearing it would sign a stray header's sender out
+   * of a working cookie session. Never for `"cross_origin"`, or any other site could sign the
+   * user out by posting at you. */
   reason?: "invalid" | "cross_origin";
 }
 
@@ -284,6 +291,9 @@ export async function authenticateRequest(request: Request, env: Env, opts: Auth
   }
   const identity = await verifySession(token, strategyFor(env));
   if (!identity) return { identity: null, rejected: true, revoked: false, via, reason: "invalid" };
+  // Revocation lives in KV, so a verified token cannot be accepted without it. Checked only
+  // here, after verification, so anonymous traffic needs no binding.
+  if (!env.KV) throw new Error("pramen: authenticateRequest needs the KV binding (env.KV) to check session revocation");
   if (await isIdentityRevoked(new Kv(env.KV), identity)) return { identity: null, rejected: false, revoked: true, via };
   return { identity, rejected: false, revoked: false, via };
 }
@@ -291,7 +301,7 @@ export async function authenticateRequest(request: Request, env: Env, opts: Auth
 // --- session cookie helpers -------------------------------------------------------------
 
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/; // RFC 6265 token
-const TOKEN_VALUE = /^[A-Za-z0-9._-]+$/; // a JWT (base64url + dots): nothing a cookie must escape
+const TOKEN_VALUE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/; // a signed JWT: three base64url segments, nothing a cookie must escape
 
 export interface SessionCookieOptions {
   /** Cookie name, default {@link DEFAULT_SESSION_COOKIE}. Use the same name for
@@ -304,8 +314,9 @@ export interface SessionCookieOptions {
    * only on plain-http local dev, see {@link sessionCookieName}). */
   request: Request;
   /** The Worker env, read only for `PRAMEN_DEV_ALLOW_LAN` (a private-network host counts as
-   * local dev only under it). Omit it and only loopback hosts do. */
-  env?: LocalDevEnv;
+   * local dev only under it). Required, so the name always matches what `authenticateRequest`
+   * reads with the same env. */
+  env: LocalDevEnv;
 }
 
 /** Seconds until the token's `exp`, read WITHOUT verifying it (it only sizes the cookie; the
@@ -320,7 +331,7 @@ function secondsUntilExp(token: string): number | null {
   }
 }
 
-function cookieAttributes(name: string, request: Request, env?: LocalDevEnv): { name: string; attrs: string } {
+function cookieAttributes(name: string, request: Request, env: LocalDevEnv): { name: string; attrs: string } {
   if (!COOKIE_NAME.test(name)) throw new Error(`pramen: invalid cookie name '${name}'`);
   const secure = !insecureLocal(new URL(request.url), env);
   return { name: sessionCookieName(name, request, env), attrs: `Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}` };
@@ -334,13 +345,16 @@ function cookieAttributes(name: string, request: Request, env?: LocalDevEnv): { 
 export function sessionCookie(token: string, opts: SessionCookieOptions): string {
   if (!TOKEN_VALUE.test(token)) throw new Error("pramen: a session token must be a JWT");
   const { name, attrs } = cookieAttributes(opts.name ?? DEFAULT_SESSION_COOKIE, opts.request, opts.env);
+  // A non-finite maxAge (`Number(env.UNSET)` is NaN) would print `Max-Age=NaN`, which a browser
+  // ignores, turning the cookie into a browser-session one that outlives the token's lifetime.
+  if (opts.maxAge !== undefined && !Number.isFinite(opts.maxAge)) throw new Error(`pramen: invalid cookie maxAge '${opts.maxAge}'`);
   const maxAge = opts.maxAge ?? secondsUntilExp(token);
   return `${name}=${token}; ${attrs}${maxAge != null ? `; Max-Age=${Math.max(0, Math.trunc(maxAge))}` : ""}`;
 }
 
 /** A `Set-Cookie` value deleting the session cookie (same name and attributes, empty value,
  * `Max-Age=0`). Takes the request because the name differs on plain-http local dev. */
-export function clearSessionCookie(opts: { name?: string; request: Request; env?: LocalDevEnv }): string {
+export function clearSessionCookie(opts: { name?: string; request: Request; env: LocalDevEnv }): string {
   const { name, attrs } = cookieAttributes(opts.name ?? DEFAULT_SESSION_COOKIE, opts.request, opts.env);
   return `${name}=; ${attrs}; Max-Age=0`;
 }

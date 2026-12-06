@@ -2,7 +2,8 @@
 // token for an active user (and reflects a role GRANT with no re-login), refuses a
 // deactivated user; the KV denylist (written by setUserActive(false)/deleteUser) makes
 // the core Worker reject an OUTSTANDING token immediately (401, not a downgrade to
-// anonymous); reactivation lifts the denylist; and a WebSocket enforces the token's
+// anonymous); reactivation lifts the denylist; signOut revokes one session (its `jti`)
+// while the same user's other sessions keep working; and a WebSocket enforces the token's
 // `exp` per message, so a socket can't outlive its TTL. Runs on the default `main`
 // tenant (signup is anonymous; the denylist is global KV, so a unique `rev_` prefix
 // keeps it clear of other suites).
@@ -93,6 +94,26 @@ export async function runRevocation(base: string, wsUrl: string): Promise<void> 
   await sleep(150);
   const danDenied = await call("me", {}, dan);
   assert(danDenied.status === 401, "revoke: a deleted user's outstanding token is rejected (denylist 401)");
+
+  // --- signOut: revokes ONE session (its jti), the user's others keep working ---
+  const jtiOf = (t: string) => JSON.parse(Buffer.from(t.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString()).jti;
+  await call("signup", { username: "rev_erin", password: "password123" });
+  const phone = (await call("login", { username: "rev_erin", password: "password123" })).body.result.token as string;
+  const laptop = (await call("login", { username: "rev_erin", password: "password123" })).body.result.token as string;
+  assert(typeof jtiOf(phone) === "string" && jtiOf(phone) !== jtiOf(laptop), "revoke(jti): every login mints its own jti");
+  const rotated = await call("refreshSession", {}, laptop);
+  assert(rotated.body.ok && jtiOf(rotated.body.result.token) !== jtiOf(laptop), "revoke(jti): refreshSession mints a new jti");
+  const out = await call("signOut", {}, phone);
+  assert(out.body.ok && out.body.result.revoked === true, "revoke(jti): signOut revokes the caller's token");
+  await sleep(150);
+  const gone = await call("me", {}, phone);
+  assert(gone.status === 401, "revoke(jti): the signed-out token is rejected (401)");
+  const laptopMe = await call("me", {}, laptop);
+  assert(laptopMe.body.ok && laptopMe.body.result?.userId === "rev_erin", "revoke(jti): the same user's other session keeps working");
+  const rotatedMe = await call("me", {}, rotated.body.result.token);
+  assert(rotatedMe.body.ok, "revoke(jti): the refreshed session keeps working too");
+  const anonOut = await call("signOut", {});
+  assert(anonOut.status === 403, "revoke(jti): signOut requires authentication (403 anonymous)");
 
   // --- WebSocket: a socket enforces the token's exp per message ----------------
   // Mint an admin token that is valid now but expires in ~3s (the `sign` helper lets the
