@@ -11,8 +11,8 @@ token does not verify (expired, forged, malformed, signed with a rotated secret 
 is answered `401 {"ok":false,"code":"unauthorized","error":"invalid or expired token"}`
 and never runs: it is *not* served as anonymous, which would answer "your session is
 over" with a `403` that reads like "you may not see this". A `/live` upgrade with such a
-token is accepted and closed at once with code `4401`, because a browser cannot read the
-status of a refused upgrade. `@pramen/client` turns both into one `onUnauthorized`
+token, or with a revoked one, is accepted and closed at once with code `4401`, because a
+browser cannot read the status of a refused upgrade. `@pramen/client` turns both into one `onUnauthorized`
 callback (it drops the token first, so a sign-in call still goes through). The trusted
 identity is forwarded to the DO, which never re-derives it.
 
@@ -728,19 +728,38 @@ carry it away (it can still act as the user while the page is open).
   `CORS_ORIGINS=*` or an allowlist alike, and a cross-origin request carrying the cookie is
   refused (`Origin: null` and an `http`/`https` or port mismatch count as cross-origin). A
   cross-origin client keeps using a bearer token.
+- **`/rpc` and `/live` only.** Every other path (`/tenants`, `/admin/*`) authenticates by bearer
+  token alone and never reads the cookie, so opening one from the address bar while signed in
+  gets the ordinary answer, not a cross-origin refusal.
 - **A bearer token still wins** when both are sent.
 - **An unusable cookie** (expired, forged, revoked) is answered `401` with a `Set-Cookie` that
   clears it, because script cannot delete an `HttpOnly` cookie. Without that, every later call,
   a sign-in included, would be refused again. On `/live` the upgrade is accepted and closed
-  `4401`, and the clearing `Set-Cookie` rides the handshake.
-- **The name must start with `__Host-`** on a deployed host, or the Worker refuses to serve
-  (`500`, logged once, like the other deployment checks). Without the prefix a sibling subdomain
+  `4401`, and the clearing `Set-Cookie` rides the handshake; the close reason then ends in
+  ` (cookie cleared)`, which tells `@pramen/client` the session is over (see
+  [Clients](/docs/client#cookie-sessions)).
+- **A handler that replaces the caller's session moves the cookie.** `changePassword` retires
+  every older token of the user, the cookie's included, and returns a fresh one; `refreshSession`
+  returns a fresh one too. On a call the cookie authenticated, the Worker re-sets the cookie to
+  the returned `token`, so the user stays signed in. It does so only for handlers declared with
+  `issuesSession: true` (both of those are), only when the token verifies as a session of the
+  same user, and never on an anonymous call: signing in still goes through your own route. The
+  response also carries `x-pramen-session-rotated: 1`, which `@pramen/client` uses to move its
+  live socket onto the new cookie. The token is still in the response body. One race remains:
+  after `changePassword`, a request that was already in flight with the old cookie is answered as
+  revoked, and its clearing `Set-Cookie` can land after the rotation and sign the user out.
+- **The name must be a valid cookie name** on every host, **and start with `__Host-`** on a
+  deployed host, or the Worker refuses to serve (`500`, logged once, like the other deployment
+  checks). Without the prefix a sibling subdomain
   could set a cookie of the same name for the parent domain: sign the user in as someone else,
   shadow their session, or overwrite it to sign them out.
 
 The Worker never sets the cookie: your sign-in flow does, with `sessionCookie` from an app route
 (see the recipe above), and signs out with `clearSessionCookie`. On plain-http localhost the
 cookie is named without its `__Host-` prefix (`pramen`), and the Worker reads it under that name.
+Browsers do not scope cookies by port, so every `localhost` app setting a `pramen` cookie shares
+it; that is why the example's local env leaves `AUTH_COOKIE` unset (put it in `.dev.vars` to try
+the cookie transport).
 `@pramen/client` needs no token in this mode (see [Clients](/docs/client#cookie-sessions)).
 
 ## Tenancy

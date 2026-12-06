@@ -69,7 +69,9 @@ beforeAll(async () => {
 
   // PRAMEN_STORE_HEADER=allow: the D1 and CMS suites pick the store per request with
   // `x-pramen-store`, which the Worker ignores unless the operator opts in.
-  server = Bun.spawn(["bunx", "wrangler", "dev", "--port", String(PORT), "--var", "PRAMEN_STORE_HEADER:allow"], {
+  // AUTH_COOKIE: the live suite exercises the cookie transport (kept out of the shared local
+  // env in oblaka.ts, where it would clash with other localhost apps' cookies).
+  server = Bun.spawn(["bunx", "wrangler", "dev", "--port", String(PORT), "--var", "PRAMEN_STORE_HEADER:allow", "--var", "AUTH_COOKIE:__Host-pramen"], {
     cwd: ROOT,
     stdout: "ignore",
     stderr: "ignore",

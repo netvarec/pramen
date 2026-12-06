@@ -368,7 +368,11 @@ describe("hard revocation reaches an open /live socket", () => {
     const http = await h.call("/rpc/addItem", {}, { authorization: `Bearer ${old}` });
     expect(http.status).toBe(401);
     expect(http.body).toMatchObject({ error: "session revoked", code: "unauthorized" });
-    expect((await h.upgrade(old)).status).toBe(401);
+    // A revoked upgrade is accepted and closed 4401 (a browser cannot read a refused upgrade's
+    // status), and never reaches the DO.
+    const socketsBefore = h.doFor("main").sockets.length;
+    expect((await h.upgrade(old)).headers.get("x-upgraded")).toBe("1");
+    expect(h.doFor("main").sockets.length).toBe(socketsBefore);
     await frame(h, fayWs, { type: "call", id: "c1", name: "addItem", input: {} });
     expect(fayWs.closed).toEqual([4401, "session revoked"]);
 

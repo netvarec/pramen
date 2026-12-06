@@ -46,10 +46,11 @@ export default define(({ env }) => {
           // AUTH_AUDIENCE: "pramen",
           // AUTH_ISSUER: "https://issuer.example.com",
           CORS_ORIGINS: "*",
-          // Opt-in cookie transport for /rpc and /live (same-origin only; CORS never allows
-          // credentials). On plain-http localhost the cookie is named `pramen` (no `__Host-`).
-          // Harmless without a cookie; the e2e live suite exercises it.
-          AUTH_COOKIE: "__Host-pramen",
+          // AUTH_COOKIE (opt-in cookie transport for /rpc and /live) is deliberately NOT set
+          // here: on plain-http localhost the cookie is named `pramen` (no `__Host-`) and browsers
+          // do not scope cookies by port, so another localhost app's `pramen` cookie would be
+          // refused (401) and then CLEARED by this dev server, signing that app out. The e2e run
+          // passes it (`--var AUTH_COOKIE:__Host-pramen`); set it in `.dev.vars` to try it by hand.
           // Local dev applies destructive migrations freely; production must opt in.
           PRAMEN_ALLOW_DESTRUCTIVE: "true",
           // The D1 store is a single shared DB with no tenant column (a proof-of-concept

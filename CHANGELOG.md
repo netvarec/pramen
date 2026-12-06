@@ -35,10 +35,19 @@ there are no backward-compatibility guarantees yet.
   WebSocket upgrade with a foreign `Origin` the cookie is ignored (the socket is anonymous). CORS
   never sends `access-control-allow-credentials`; a bearer token still wins; an expired or revoked
   cookie is answered 401 (a socket: closed 4401) with a `Set-Cookie` clearing it. On a deployed
-  host `AUTH_COOKIE` must be a `__Host-` name, or the Worker refuses to serve.
+  host `AUTH_COOKIE` must be a `__Host-` name, and on every host a valid cookie name, or the
+  Worker refuses to serve. The cookie is read on `/rpc` and `/live` only (`/tenants` and
+  `/admin/*` stay bearer-only). A handler declared `issuesSession: true` (`refreshSession`,
+  `changePassword`) re-sets the cookie to the token it returns, for the same user, on a call the
+  cookie authenticated: otherwise changePassword signed a cookie user out.
   `@pramen/client` now always sends `credentials: "same-origin"` on `call()`, overriding a
   `fetchImpl` wrapper that sets `credentials: "include"`; with the new `cookieSession: true` it
-  calls `onUnauthorized` for a refused cookie too. The local env sets `AUTH_COOKIE`.
+  calls `onUnauthorized` for a refused cookie too. A rotating answer (`x-pramen-session-rotated`)
+  reconnects the socket under the new cookie; a `cookieSession` socket closed `4401` reconnects
+  only after such a rotation, else it is final (never a silent anonymous socket). A client
+  without `cookieSession` holding a stale cookie reconnects anonymously once it is cleared.
+  `setToken(undefined)` reconnects after a cookie sign-in. The example's local env does NOT set
+  `AUTH_COOKIE` (localhost cookies are shared across ports); the e2e run passes it.
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**
@@ -131,6 +140,9 @@ there are no backward-compatibility guarantees yet.
 
 ### Changed
 
+- **A revoked bearer token on a `/live` upgrade is closed `4401`** instead of answered with a JSON
+  `401` the browser cannot read: `@pramen/client` retried that until `connection_failed` and never
+  called `onUnauthorized`. Same answer as an invalid token, and as a revoked cookie.
 - **The open page lights its content type in the nav (`@pramen/cms-editor`).** On a deployment
   split by content type, `/pages/:id` used to light nothing; it now lights `type:<slug>` once the
   page has loaded. `NavContext.active` holds that key, which a `transformNav` hook and an

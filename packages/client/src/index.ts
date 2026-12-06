@@ -51,11 +51,19 @@ export interface ClientOptions {
    * (a sign-in call keeps working) and the live socket stays down until `setToken`. The one
    * place to send the user back to sign-in, instead of one check per call and subscription.
    * With `cookieSession`, it also fires when no token was sent (the COOKIE was refused; the
-   * Worker clears it on a 401). */
+   * Worker clears it on a 401). Without `cookieSession`, a refused cookie the client never meant
+   * to use is not reported: a live socket reconnects anonymously once the Worker cleared it.
+   * Once the app has set a new cookie (its sign-in route), call `setToken(undefined)` to bring
+   * the live socket back (a new `subscribe` also reopens it, under whatever cookie there is). */
   onUnauthorized?: () => void;
   /** The session travels in an HttpOnly cookie (the Worker's `AUTH_COOKIE`), not a token: a 401
-   * `unauthorized` or a 4401 close on a token-less request then means the session is over, and
-   * calls `onUnauthorized`. Off by default, because without it a token-less 401 is a handler's
+   * `unauthorized` on a token-less request, or a 4401 close whose handshake cleared the cookie,
+   * then means the session is over, and calls `onUnauthorized`. A call whose answer moved the
+   * cookie to a new token (`changePassword`, `refreshSession`; the Worker says so in a header)
+   * reconnects the socket under it, and a 4401 from an OPEN socket (the server re-checks the
+   * session per frame) reconnects only if such a rotation happened since it opened; otherwise
+   * it is final too, because the cookie expired or was cleared and a reconnect would be anonymous.
+   * Off by default, because without it a token-less 401 is a handler's
    * own answer (a wrong password on `login`). With it on, such a handler 401 fires the callback
    * too, as it already does for a client holding a token. */
   cookieSession?: boolean;
@@ -95,6 +103,10 @@ export interface PramenClient<Api> {
   /** Upload bytes to a signed upload url (from a handler's `signUpload`). Accepts a
    * relative or absolute url; returns the stored blob's metadata. */
   upload(uploadUrl: string, body: BodyInit, opts?: { contentType?: string }): Promise<UploadResult>;
+  /** Replace the bearer token and reconnect the live socket under it. With a cookie session
+   * there is no token to set: call `setToken(undefined)` after the app's sign-in route has set
+   * a new cookie, to reconnect a socket that was closed 4401 (it stays down until then, or until
+   * a new `subscribe` reopens it). */
   setToken(token: string | undefined): void;
   close(): void;
 }
@@ -136,6 +148,16 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
   const STABLE_MS = 3000;
   // The close code the server sends a socket whose token is unusable (mirrors HTTP 401).
   const WS_CLOSE_UNAUTHORIZED = 4401;
+  // The Worker appends this to a 4401 reason when the same handshake cleared the session
+  // cookie (mirrors `COOKIE_CLEARED_REASON` in @pramen/server's worker.ts).
+  const COOKIE_CLEARED_REASON = " (cookie cleared)";
+  // Set by the Worker beside a rotating Set-Cookie (`issuesSession`; mirrors
+  // `SESSION_ROTATED_HEADER` in worker.ts). Script cannot see an HttpOnly cookie change.
+  const SESSION_ROTATED_HEADER = "x-pramen-session-rotated";
+  // Cookie rotations seen so far, and the calls still in flight (one of them may be about to
+  // report a rotation). Together they decide whether a mid-session 4401 is worth a reconnect.
+  let rotations = 0;
+  const inflight = new Set<Promise<unknown>>();
 
   /** The server refused `sent`. Drop it (unless the app has set another since) and tell the app.
    * With no token sent, it is the session cookie that was refused, but only a `cookieSession`
@@ -147,7 +169,15 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
     opts.onUnauthorized?.();
   }
 
-  async function call(name: string, input?: unknown): Promise<unknown> {
+  function call(name: string, input?: unknown): Promise<unknown> {
+    const p = callOnce(name, input);
+    inflight.add(p);
+    const done = () => void inflight.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
+  async function callOnce(name: string, input?: unknown): Promise<unknown> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     const sent = token;
     if (sent) headers.authorization = `Bearer ${sent}`;
@@ -168,6 +198,12 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
     // newer one and regress read-your-writes.
     const bookmark = res.headers.get("x-pramen-d1-bookmark");
     if (bookmark && (!d1Bookmark || bookmark > d1Bookmark)) d1Bookmark = bookmark;
+    // The cookie now holds a new token (changePassword retires the old one): move the socket
+    // onto it before the server closes the old one.
+    if (opts.cookieSession && res.headers.get(SESSION_ROTATED_HEADER)) {
+      rotations++;
+      if (ws || reconnectTimer) resetSocket();
+    }
     const body = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: unknown; error?: string; code?: string };
     // Require the success envelope explicitly: only `{ ok: true }` is a success. Any
     // other 2xx body (e.g. a non-JSON help page parsed to `{}`, or `ok` absent) is an
@@ -203,6 +239,7 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
       return;
     }
     const sent = token;
+    const rotationsAtOpen = rotations;
     const socket = new WS(liveUrl());
     ws = socket;
     socket.addEventListener("open", () => {
@@ -237,12 +274,43 @@ export function createClient<Api = Record<string, never>>(opts: ClientOptions): 
         clearTimeout(stableTimer);
         stableTimer = null;
       }
-      // The token was refused. Reconnecting would either be refused again or, once the token
-      // is dropped, carry on as anonymous, the silent downgrade 4401 exists to prevent. Stay
-      // down until `setToken` (which reconnects) and say why.
       if (current && e?.code === WS_CLOSE_UNAUTHORIZED) {
+        const reason = e.reason || "invalid or expired token";
+        // No token was sent, so it was the session COOKIE that was refused.
+        if (sent === undefined) {
+          // A client that never meant to use a cookie (no `cookieSession`, e.g. an anonymous
+          // public page holding a stale one): whatever closed it, reconnect; the Worker has
+          // cleared the cookie or will on the upgrade, so the socket comes back anonymous.
+          if (!opts.cookieSession) {
+            scheduleReconnect();
+            return;
+          }
+          // A `cookieSession` client whose OPEN socket the DO closed (no clearing marker):
+          // reconnect only if the cookie was ROTATED since this socket opened. Otherwise the
+          // cookie expired with the token (its Max-Age) or another tab cleared it, and a
+          // reconnect would carry on ANONYMOUS, the silent downgrade 4401 exists to prevent.
+          // A rotating call may still be in flight (the DO can close the socket before the
+          // call's answer arrives), so decide once the calls in flight have settled.
+          if (!reason.endsWith(COOKIE_CLEARED_REASON)) {
+            const decide = () => {
+              if (closed || ws) return; // closed, or the rotation already reconnected it
+              if (rotations !== rotationsAtOpen) scheduleReconnect();
+              else {
+                tokenRefused(undefined);
+                reportConnectionError(reason, "unauthorized");
+              }
+            };
+            if (inflight.size > 0) void Promise.allSettled([...inflight]).then(decide);
+            else decide();
+            return;
+          }
+          // Cleared at the upgrade on a `cookieSession` client: the session is over.
+        }
+        // The token (or the cookie session) was refused. Reconnecting would either be refused
+        // again or carry on as anonymous. Stay down until `setToken` (which reconnects) and say
+        // why.
         tokenRefused(sent);
-        reportConnectionError(e.reason || "invalid or expired token", "unauthorized");
+        reportConnectionError(reason.endsWith(COOKIE_CLEARED_REASON) ? reason.slice(0, -COOKIE_CLEARED_REASON.length) : reason, "unauthorized");
         return;
       }
       scheduleReconnect();

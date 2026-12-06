@@ -49,7 +49,7 @@ export async function runLive(base: string, wsUrl: string): Promise<void> {
   assert(wsPush.result.some((n: any) => n.title === "via-ws"), "WS mutation pushed to the list");
   live.close();
 
-  // Cookie transport (AUTH_COOKIE, set in the local env): the same session in a cookie, no token
+  // Cookie transport (AUTH_COOKIE, passed to wrangler dev by e2e.test.ts): the same session in a cookie, no token
   // in the url. On plain-http localhost the cookie is `pramen` (the `__Host-` prefix needs https).
   const cookieWs = `${wsUrl}?tenant=${TENANT}`;
   const viaCookie = wsClient(cookieWs, { cookie: `pramen=${auth}`, origin: base });

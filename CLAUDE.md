@@ -59,14 +59,16 @@ build), while published Node consumers fall through to `dist` (`default`/`types`
 tsconfigs set `customConditions: ["development"]`.
 
 The Worker REFUSES TO SERVE (500 on every request, files/media/public routes included, logged
-once per isolate) in two configurations, checked first in `makeWorker`'s fetch by
+once per isolate) in three configurations, checked first in `makeWorker`'s fetch by
 `misconfiguration(env, hostname)`: dev-only values on a NON-LOCAL host (`PRAMEN_DEV_SEED=true`,
 `AUTH_SECRET === DEV_SECRET` (JWKS_URL or not: it still signs files/previews), or `FILES_SECRET === DEV_FILES_SECRET`; local =
 loopback only: localhost / *.localhost / 127.0.0.0/8 / [::1]; `PRAMEN_DEV_ALLOW_LAN=true`, set by
 hand to open the dev server from a phone, adds the private ranges and *.local, never a tunnel's
 public hostname; it is not inferred from the host because a staging box on a private network
-serving the dev secrets is what this refuses), and `JWKS_URL` without BOTH `AUTH_AUDIENCE` and
-`AUTH_ISSUER` (any host). The request host is the signal, never a var like APP_URL: the failure
+serving the dev secrets is what this refuses), `JWKS_URL` without BOTH `AUTH_AUDIENCE` and
+`AUTH_ISSUER` (any host), and a bad `AUTH_COOKIE`: not an RFC 6265 token (any host; it used to be
+an uncaught throw from `clearSessionCookie` on a local one) or, on a non-local host, without the
+`__Host-` prefix (two messages, so the log names the actual problem). The request host is the signal, never a var like APP_URL: the failure
 caught is oblaka rendering the whole LOCAL vars block into a deploy, APP_URL=localhost included.
 A Worker has no startup hook that sees env, so a 500 to everything is how it refuses to start.
 A service binding call (`https://cms/…`) is NOT local (#92): the caller sends the same host on a
@@ -476,19 +478,46 @@ log) for independent single-writer serialization and storage.
   Refreshing a cookie session: NOT `callPrivileged` (its identity has no `iat`, which
   `refreshSession` refuses), but the Worker's own `fetch` in-process with the token as Bearer on
   the incoming request's origin (docs: auth-and-tenancy).
-  **`AUTH_COOKIE=<name>`** (opt-in) makes /rpc and /live accept that cookie too, through the same
+  **`AUTH_COOKIE=<name>`** (opt-in) makes /rpc and /live accept that cookie too (ONLY those: the
+  Worker passes `cookie` to `authenticateRequest` for no other path, so /tenants, /admin/* and the
+  help text stay bearer-only and a signed-in browser opening one from the address bar,
+  `Sec-Fetch-Site: none`, is not refused as cross-origin), through the same
   call with `sameOriginOnly: true` (EVERY method: a GET reaches a handler, and a cross-site
   navigation carries a Lax cookie). A cross-origin cookie on HTTP → 403 `forbidden`, cookie kept;
   on a WS upgrade (foreign/`null` Origin) the cookie is IGNORED and the socket is anonymous (not
   4401: that means "session over" and a sign-in redirect would loop; not refused: a browser sends
-  host cookies on every upgrade). An unusable/revoked cookie → 401 (WS: accept + close 4401; a revoked
-  BEARER upgrade still gets the JSON 401) plus a clearing `Set-Cookie`, on the 101 handshake too (script cannot drop
-  an HttpOnly cookie, so without it even `login` would 401 forever). `misconfiguration` refuses a
+  host cookies on every upgrade). An unusable/revoked credential → 401; on a WS upgrade, bearer or
+  cookie, accept + close 4401 (a browser cannot read a refused upgrade's status, so a JSON 401 read
+  as a failed connection retried to `connection_failed`). A cookie also gets a clearing `Set-Cookie`,
+  on the 101 handshake too (script cannot drop an HttpOnly cookie, so without it even `login` would
+  401 forever), and then the close reason ends in ` (cookie cleared)` (`COOKIE_CLEARED_REASON`,
+  mirrored in the client): that is how the client tells the Worker's upgrade refusal (cookie gone)
+  from the DO closing an open socket mid-session (cookie maybe rotated since). **Session-issuing
+  handlers** (`issuesSession: true` on `query`/`mutation`: `refreshSession`, `changePassword`): on a
+  call the COOKIE authenticated, the Worker re-sets the cookie to the returned `token` if it verifies
+  as a session of the SAME user, on both stores. Without it changePassword's not-before retired the
+  cookie's token and the next call signed the user out. Only declared handlers are parsed (the DO
+  response otherwise streams through), and it never STARTS a session (anonymous call, login). The
+  body still carries `token`, so script holding a cookie session can read one from these two
+  handlers; stripping it would change their output (open question). `misconfiguration` refuses a
   non-`__Host-` `AUTH_COOKIE` on a non-local host (sibling-subdomain cookie tossing). `corsHeaders` NEVER sends
   `access-control-allow-credentials`; keep it that way. The Worker never SETS the cookie (the app's
   sign-in route does, with `sessionCookie`). `@pramen/client` pins `credentials: "same-origin"`; with
   `cookieSession: true` (opt-in: a token-less 401 is otherwise a handler's own, e.g. a wrong
-  `login` password) `onUnauthorized` also fires for a refused request that sent NO token.
+  `login` password) `onUnauthorized` also fires for a refused request that sent NO token. A
+  rotating answer carries `x-pramen-session-rotated: 1` (`SESSION_ROTATED_HEADER`, mirrored in the
+  client), and a `cookieSession` client then resets its socket onto the new cookie. A token-less
+  socket closed 4401 on a `cookieSession` client: WITHOUT ` (cookie cleared)` (the DO, mid-session)
+  it reconnects ONLY if a rotation was seen since that socket opened (after waiting for calls in
+  flight), else it is final: the cookie expired with its Max-Age or another tab cleared it, and the
+  Worker cannot tell "no cookie" from "anonymous", so reconnecting was a silent anonymous socket;
+  WITH it, final. A client WITHOUT `cookieSession` reconnects either way (a stale cookie it never
+  meant to use is gone; bounded by `maxReconnectAttempts` if the browser could not drop it). Known
+  race: a request in flight with the old cookie during `changePassword` is answered revoked and its
+  clearing `Set-Cookie` can land after the rotation. After a cookie sign-in, `setToken(undefined)` reconnects. The
+  local env does NOT set `AUTH_COOKIE` (plain-http localhost names it `pramen`, browsers ignore
+  ports, so it would refuse and CLEAR another localhost app's `pramen` cookie); e2e passes it via
+  `--var`.
 - Password reset + email verification (`@pramen/auth`, opt-in): two one-time-email-token
   flows built on the magic-link machinery: mint a random token, store only its SHA-256
   **hash** + expiry in the shared `emailTokenSchema` table (`auth_email_tokens`, discriminated

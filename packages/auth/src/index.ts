@@ -362,7 +362,8 @@ function buildRefreshSession(ttlOf: (ctx: HandlerContext) => number, table: User
       const token = await signToken({ sub: String(u.username), roles, ...tableClaim(table, ctx.store) }, secretOf(ctx), { ttlSeconds: ttlOf(ctx) });
       return { token, user: { username: String(u.username), roles } };
     },
-    { auth: "authenticated" },
+    // On a cookie session the Worker moves the cookie to the new token (`issuesSession`).
+    { auth: "authenticated", issuesSession: true },
   );
 }
 
@@ -1165,7 +1166,9 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       const roles = JSON.parse(String(rows[0].roles)) as string[];
       const token = await signToken({ sub: userId, roles, ...tableClaim(users, ctx.store) }, secretOf(ctx), { ttlSeconds: envSessionTtl(ctx) });
       return { ok: true, firstPassword, token };
-    }),
+      // On a cookie session the Worker moves the cookie to `token` (`issuesSession`): the
+      // not-before written above retires the cookie's own token.
+    }, { issuesSession: true }),
   };
 }
 

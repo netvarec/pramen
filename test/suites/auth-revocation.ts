@@ -30,6 +30,30 @@ export async function runRevocation(base: string, wsUrl: string): Promise<void> 
   const me = await call("me", {}, carol);
   assert(me.body.ok && me.body.result?.userId === "rev_carol", "revoke: the refreshed token verifies (me)");
 
+  // --- cookie transport (AUTH_COOKIE): a session-issuing handler moves the cookie --------
+  // changePassword retires the caller's own token (not-before), so without the Worker
+  // re-setting the cookie the very next cookie call was 401 and the user signed out.
+  // (Plain-http localhost: the cookie is `pramen`, without the `__Host-` prefix.)
+  const cookieDan = (await call("signup", { username: "rev_cookie_dan", password: "password123" })).body.result.token as string;
+  const viaCookie = (name: string, input: unknown, tok: string) =>
+    fetch(`${base}/rpc/${name}`, {
+      method: "POST",
+      headers: { cookie: `pramen=${tok}`, origin: base, "content-type": "application/json", "x-pramen-tenant": "main" },
+      body: JSON.stringify(input),
+    });
+  const cookieOf = (res: Response) => /^pramen=([^;]+);/.exec(res.headers.get("set-cookie") ?? "")?.[1];
+  await sleep(1100); // the not-before is in whole seconds: a same-second token would survive it
+  const changed = await viaCookie("changePassword", { currentPassword: "password123", newPassword: "password456" }, cookieDan);
+  const changedBody = (await changed.json()) as any;
+  assert(changed.status === 200 && changedBody.ok, "cookie: changePassword succeeds over the cookie");
+  const rotatedCookieDan = cookieOf(changed);
+  assert(rotatedCookieDan === changedBody.result.token, "cookie: changePassword re-sets the cookie to the new token");
+  assert((await viaCookie("me", {}, rotatedCookieDan!)).status === 200, "cookie: the rotated cookie keeps the user signed in");
+  assert((await viaCookie("me", {}, cookieDan)).status === 401, "cookie: the old cookie token is retired");
+  const refreshedCookieDan = await viaCookie("refreshSession", {}, rotatedCookieDan!);
+  assert(cookieOf(refreshedCookieDan) === ((await refreshedCookieDan.json()) as any).result.token, "cookie: refreshSession re-sets the cookie");
+  assert(cookieOf(await viaCookie("me", {}, rotatedCookieDan!)) === undefined, "cookie: a handler that issues no session sets no cookie");
+
   // requires authentication: an anonymous refresh is refused
   const anonRefresh = await call("refreshSession", {});
   assert(anonRefresh.status === 403, "revoke: refreshSession requires authentication (403 anonymous)");

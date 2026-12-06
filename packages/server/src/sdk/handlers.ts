@@ -278,6 +278,13 @@ export interface Handler<I = unknown, O = unknown> {
    * boot by `validateHandlerTasks`: a missing one is otherwise silent until the outbox
    * dead-letters the task days later. */
   readonly requiresTasks?: readonly string[];
+  /** The handler returns `{ token }`: a fresh session for the CALLER, replacing the one it was
+   * called with (`refreshSession`, `changePassword`). On a call authenticated by the session
+   * cookie (`AUTH_COOKIE`), the Worker re-sets the cookie to that token, provided it verifies
+   * as a session of the same user: otherwise the cookie would keep the old, possibly retired,
+   * token and the next call would sign the user out. Never starts a session (an anonymous call,
+   * a login, sets no cookie: that stays the app's route with `sessionCookie`). */
+  readonly issuesSession?: boolean;
 }
 
 export interface HandlerOpts<I> {
@@ -288,6 +295,8 @@ export interface HandlerOpts<I> {
   auth?: HandlerAuth;
   /** Task kinds this handler enqueues; see `Handler.requiresTasks`. */
   requiresTasks?: readonly string[];
+  /** The handler returns a replacement session for the caller; see `Handler.issuesSession`. */
+  issuesSession?: boolean;
 }
 
 // Standalone (schema-agnostic) handler factories. Prefer createApp(schema) for a
@@ -296,14 +305,14 @@ export function query<I = unknown, O = unknown>(
   run: (ctx: HandlerContext, input: I) => O | Promise<O>,
   opts?: HandlerOpts<I>,
 ): Handler<I, O> {
-  return { kind: "query", run, input: opts?.input, partition: opts?.partition, auth: opts?.auth, requiresTasks: opts?.requiresTasks };
+  return { kind: "query", run, input: opts?.input, partition: opts?.partition, auth: opts?.auth, requiresTasks: opts?.requiresTasks, issuesSession: opts?.issuesSession };
 }
 
 export function mutation<I = unknown, O = unknown>(
   run: (ctx: HandlerContext, input: I) => O | Promise<O>,
   opts?: HandlerOpts<I>,
 ): Handler<I, O> {
-  return { kind: "mutation", run, input: opts?.input, partition: opts?.partition, auth: opts?.auth, requiresTasks: opts?.requiresTasks };
+  return { kind: "mutation", run, input: opts?.input, partition: opts?.partition, auth: opts?.auth, requiresTasks: opts?.requiresTasks, issuesSession: opts?.issuesSession };
 }
 
 // Registry of handlers keyed by RPC name. Uses `any` for the per-handler input/

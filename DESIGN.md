@@ -212,6 +212,8 @@ separately in `example/inference-check.ts` via `@ts-expect-error` cases.
       instead of script and `?token=`. Same-origin only on every method (WS: matching `Origin`, else
       the cookie is ignored and the socket is anonymous), CORS never allows credentials, a bearer
       wins, an unusable cookie is cleared on the 401 / 4401 handshake, `__Host-` required when deployed.
+      Read on /rpc and /live only; an `issuesSession` handler (refreshSession, changePassword)
+      re-sets the cookie to its replacement token, so a credential change does not sign the user out.
 - [x] Reactivity: live queries over Hibernatable WebSockets on the DO. Subscriptions
       declare a table-level read-set (tracked in `runtime/db.ts`); a committed
       mutation re-runs only the subscriptions whose read-set intersects its writes.
