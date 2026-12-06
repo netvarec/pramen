@@ -416,8 +416,34 @@ log) for independent single-writer serialization and storage.
   **Resend cooldown**: `requestMagicLink`, `requestPasswordReset` and `requestEmailVerification`
   send at most one email per address per `resendCooldownSeconds` (default 60; 0 = off), read
   from the token tables' `createdAt`; a request inside the window still answers `{ ok: true }`.
-  For the magic link only an UNREDEEMED link holds the next one back. `inviteUser` is not
-  throttled. A cross-address rate limit belongs at the edge.
+  For the magic link only an UNREDEEMED sign-in link holds the next one back (a pending invite
+  does not). `inviteUser` is not throttled. A cross-address rate limit belongs at the edge.
+
+  **Invites are their own link** (`auth_magic_links.purpose`: NULL = sign-in, `'invite'`):
+  `requestLink(ctx, email, purpose)` deletes only the SAME purpose's links, so a
+  `requestMagicLink` no longer wipes a pending invite; the send task reads the purpose from the
+  ROW (not the payload) for the TTL (`inviteTtlSeconds`, default `linkTtlSeconds`) and hands it
+  to `sendEmail(ctx, { email, token, purpose: "login" | "invite" })`; redeeming any link deletes
+  the address's other unconsumed links. `inviteColumns` (factory config, identifier-checked, no
+  `USERS_TABLE_COLUMNS`, REQUIRES `schema`: the INSERT is raw, so each value is type-checked
+  against its field there (uuid parses, bool 0/1, int integer; json/fileRef columns refused at
+  construction); a `generated()` column is minted by the INSERT) lets `inviteUser({ columns })` fill app
+  columns in the SAME INSERT as the account (one statement: a second UPDATE could be cut off on
+  D1); names compared lowercased (SQLite is case-insensitive), `__proto__`/`constructor`/
+  `prototype` refused; with `schema` an unlisted NOT NULL no-default extra column fails
+  construction and a listed one is required (400); unknown keys / non-scalar values are a 400
+  before any write; a re-invite with `columns` is a 400 (never silently dropped). The INSERT is
+  `ON CONFLICT (username) DO NOTHING RETURNING`, so a concurrent first invite answers
+  `created: false` after re-checking the winning row (its supplied `columns` must match, else
+  400; a winner gone by the re-read is a 409, nothing sent); `username` must be PK or unique
+  (`assertUsersTableShape`). A re-invite of an ONBOARDED account (password or verified email)
+  sends a `"login"` link at `linkTtlSeconds`, never the days-long invite TTL.
+  `inviteTtlSeconds` and `linkTtlSeconds` must be in (0, 30 days]. A deactivated/deleted account is refused by `inviteUser` (400).
+  **Links die with the account**: `setUserActive(false)` and `deleteUser` delete the username's
+  `auth_magic_links` rows, invites included, and its `reset` tokens (`revokeEmailedLinks`, see
+  above), and `loginWithMagicLink` refuses a link whose
+  `createdAt` is before the row's `credentialsChangedAt` (so a revived tombstone never honours a
+  pre-deletion link, even one minted in a race with the delete).
 - OIDC login (`@pramen/auth`, opt-in): `createOidcAuth({ issuer, clientId, clientSecret?,
   redirectUri, successRedirect })` → `{ routes }` (spread into `app.routes`, PRE-AUTH) plus
   `oidcHandlers` (spread into handlers). Authorization code + PKCE S256, discovery via
