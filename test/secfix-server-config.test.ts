@@ -13,7 +13,7 @@
 // helpers (the Worker's verification for an app embedding pramen), including how such an
 // app refreshes a cookie session.
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { isLocalHost, makeWorker, misconfiguration, callPrivileged, type Env } from "../packages/server/src/worker";
 import { DEV_FILES_SECRET, DEV_SECRET, signDevToken } from "../packages/server/src/runtime/dev-token";
 import { Kv, isIdentityRevoked, isIssuedBeforeNotBefore, setSessionNotBefore, denySession, revokeSessionToken, isTokenRevoked } from "../packages/server/src/runtime/kv";
@@ -575,5 +575,259 @@ describe("refreshing a cookie session from an embedding app", () => {
     const identity = JSON.parse(seen[0]!.headers.get("x-pramen-identity")!);
     expect(identity).toMatchObject({ userId: "ada", roles: ["member"] });
     expect(typeof identity.iat).toBe("number");
+  });
+});
+
+// --- cookie transport on /rpc and /live (opt-in AUTH_COOKIE) -----------------------------
+//
+// A browser client can leave its session in an HttpOnly cookie instead of script-readable
+// storage and a `?token=` url. The cookie must never become a CSRF hole: it counts only on a
+// same-origin request, a socket needs a same-origin Origin, and CORS never allows credentials.
+
+describe("cookie transport (AUTH_COOKIE)", () => {
+  const SECRET = "a-real-production-secret-value";
+  const ORIGIN = "https://app.example.com";
+  const COOKIE = "__Host-pramen";
+
+  // Bun's Response refuses status 101 and has no WebSocketPair: record the upgrade instead.
+  const RealResponse = globalThis.Response;
+  const RealPair = (globalThis as Record<string, unknown>).WebSocketPair;
+  let closed: [number | undefined, string | undefined][] = [];
+  class UpgradeResponse extends RealResponse {
+    constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+      super(body, init?.status === 101 ? { ...init, status: 200, headers: { ...Object.fromEntries(new Headers(init.headers)), "x-upgraded": "1" } } : init);
+    }
+  }
+  const fakeSocket = () => ({ accept() {}, close: (c?: number, r?: string) => void closed.push([c, r]) });
+  beforeAll(() => {
+    globalThis.Response = UpgradeResponse as unknown as typeof Response;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0 = fakeSocket();
+      1 = fakeSocket();
+    };
+  });
+  afterAll(() => {
+    globalThis.Response = RealResponse;
+    (globalThis as Record<string, unknown>).WebSocketPair = RealPair;
+  });
+
+  const send = async (path: string, init: { method?: string; headers?: Record<string, string> } = {}, extra: Record<string, unknown> = {}) => {
+    closed = [];
+    const { PRAMEN, seen } = fakeDo();
+    const res = await makeWorker({ schema: { notes: {} }, handlers: {} } as never).fetch(
+      new Request(`${ORIGIN}${path}`, { method: init.method ?? "POST", body: init.method === "GET" ? undefined : "{}", headers: init.headers }),
+      { KV: makeKv(), PRAMEN, FILES: {}, AUTH_SECRET: SECRET, AUTH_COOKIE: COOKIE, ...extra } as never,
+      ectx,
+    );
+    const forwarded = seen[0]?.headers.get("x-pramen-identity");
+    return { res, reached: seen.length > 0, identity: forwarded ? JSON.parse(forwarded) : null };
+  };
+  const token = (p: Record<string, unknown> = {}) => signDevToken({ sub: "ada", roles: ["member"], ...p }, SECRET);
+  const withCookie = async (headers: Record<string, string> = {}, t?: string) => ({ cookie: `${COOKIE}=${t ?? (await token())}`, ...headers });
+
+  test("a same-origin /rpc call is authenticated by the cookie", async () => {
+    const viaOrigin = await send("/rpc/x", { headers: await withCookie({ origin: ORIGIN }) });
+    expect(viaOrigin.res.status).toBe(200);
+    expect(viaOrigin.identity).toMatchObject({ userId: "ada", roles: ["member"] });
+    const viaFetchSite = await send("/rpc/x", { headers: await withCookie({ "sec-fetch-site": "same-origin" }) });
+    expect(viaFetchSite.identity).toMatchObject({ userId: "ada" });
+  });
+
+  test("without AUTH_COOKIE the cookie is ignored: the call is anonymous", async () => {
+    const r = await send("/rpc/x", { headers: await withCookie({ origin: ORIGIN }) }, { AUTH_COOKIE: undefined });
+    expect(r.res.status).toBe(200);
+    expect(r.identity).toBeNull();
+  });
+
+  test("a cross-site request carrying the cookie is refused (403), never run, cookie kept", async () => {
+    for (const headers of [{ origin: "https://evil.example" }, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }, {}]) {
+      const r = await send("/rpc/x", { headers: await withCookie(headers) });
+      expect(r.res.status).toBe(403);
+      expect(r.reached).toBe(false);
+      expect(r.res.headers.get("set-cookie")).toBeNull();
+    }
+    // A GET too: /rpc reaches a handler on GET, and a top-level navigation carries a Lax cookie.
+    const nav = await send("/rpc/x", { method: "GET", headers: await withCookie({ "sec-fetch-site": "cross-site" }) });
+    expect(nav.res.status).toBe(403);
+    expect(nav.reached).toBe(false);
+  });
+
+  test("an unusable cookie is 401 with a Set-Cookie that clears it", async () => {
+    const kv = makeKv();
+    await denySession(new Kv(kv as never), "bob", 3600);
+    const expired = await token({ exp: Math.floor(Date.now() / 1000) - 5 });
+    const bad = await send("/rpc/x", { headers: await withCookie({ origin: ORIGIN }, expired) });
+    expect(bad.res.status).toBe(401);
+    expect(bad.res.headers.get("set-cookie")).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+    const revoked = await send("/rpc/x", { headers: await withCookie({ origin: ORIGIN }, await token({ sub: "bob" })) }, { KV: kv });
+    expect(revoked.res.status).toBe(401);
+    expect((await revoked.res.json()) as unknown).toMatchObject({ error: "session revoked" });
+    expect(revoked.res.headers.get("set-cookie")).toContain("Max-Age=0");
+    // CORS rebuilds the response; the clearing header must survive it.
+    const underCors = await send("/rpc/x", { headers: await withCookie({ origin: ORIGIN }, expired) }, { CORS_ORIGINS: "*" });
+    expect(underCors.res.status).toBe(401);
+    expect(underCors.res.headers.get("set-cookie")).toContain("Max-Age=0");
+    // A rejected BEARER is not a cookie: nothing to clear.
+    const bearer = await send("/rpc/x", { headers: { authorization: `Bearer ${expired}` } });
+    expect(bearer.res.status).toBe(401);
+    expect(bearer.res.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("a bearer token still wins over the cookie, from any origin", async () => {
+    const bob = await token({ sub: "bob" });
+    const r = await send("/rpc/x", { headers: await withCookie({ origin: "https://other.example", authorization: `Bearer ${bob}` }) }, { CORS_ORIGINS: "*" });
+    expect(r.identity).toMatchObject({ userId: "bob" });
+  });
+
+  test("CORS `*` never authenticates by cookie and never allows credentials", async () => {
+    const cross = await send("/rpc/x", { headers: await withCookie({ origin: "https://allowed.example" }) }, { CORS_ORIGINS: "*" });
+    expect(cross.res.status).toBe(403);
+    expect(cross.reached).toBe(false);
+    const listed = await send("/rpc/x", { headers: await withCookie({ origin: "https://allowed.example" }) }, { CORS_ORIGINS: "https://allowed.example" });
+    expect(listed.res.status).toBe(403);
+    for (const r of [cross, listed]) expect(r.res.headers.get("access-control-allow-credentials")).toBeNull();
+    const preflight = await send("/rpc/x", { method: "OPTIONS", headers: { origin: "https://allowed.example" } }, { CORS_ORIGINS: "*" });
+    expect(preflight.res.status).toBe(204);
+    expect(preflight.res.headers.get("access-control-allow-credentials")).toBeNull();
+    const same = await send("/rpc/x", { headers: await withCookie({ origin: ORIGIN }) }, { CORS_ORIGINS: "*" });
+    expect(same.identity).toMatchObject({ userId: "ada" });
+    expect(same.res.headers.get("access-control-allow-credentials")).toBeNull();
+  });
+
+  const ws = (headers: Record<string, string>) => ({ method: "GET", headers: { upgrade: "websocket", ...headers } });
+
+  test("a /live upgrade uses the cookie only with a same-origin Origin; otherwise it is ignored (anonymous), not closed", async () => {
+    const same = await send("/live", ws(await withCookie({ origin: ORIGIN })));
+    expect(same.reached).toBe(true);
+    expect(same.identity).toMatchObject({ userId: "ada" });
+    for (const headers of [{ origin: "https://evil.example" }, { "sec-fetch-site": "same-origin" }, { origin: "null" }, { origin: "http://app.example.com" }]) {
+      const r = await send("/live", ws(await withCookie(headers)));
+      expect(r.reached).toBe(true);
+      expect(r.identity).toBeNull(); // anonymous: the cookie was not used
+      expect(closed).toEqual([]);
+      expect(r.res.headers.get("set-cookie")).toBeNull(); // and not cleared
+    }
+  });
+
+  test("an invalid or revoked cookie on /live is closed 4401 and cleared on the handshake", async () => {
+    const expired = await token({ exp: Math.floor(Date.now() / 1000) - 5 });
+    const bad = await send("/live", ws(await withCookie({ origin: ORIGIN }, expired)));
+    expect(bad.reached).toBe(false);
+    // The reason says the handshake cleared the cookie, which the client reads as "the session
+    // is over" (versus a mid-session close by the DO, after which the cookie may be rotated).
+    expect(closed).toEqual([[4401, "invalid or expired token (cookie cleared)"]]);
+    expect(bad.res.headers.get("set-cookie")).toBe("__Host-pramen=; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=0");
+    const kv = makeKv();
+    await denySession(new Kv(kv as never), "bob", 3600);
+    const revoked = await send("/live", ws(await withCookie({ origin: ORIGIN }, await token({ sub: "bob" }))), { KV: kv });
+    expect(revoked.reached).toBe(false);
+    expect(closed).toEqual([[4401, "session revoked (cookie cleared)"]]);
+    expect(revoked.res.headers.get("set-cookie")).toContain("Max-Age=0");
+    // A revoked BEARER upgrade is closed 4401 too (a JSON 401 read as a failed connection the
+    // client retried), with nothing to clear and so no marker.
+    const bearer = await send("/live", ws({ authorization: `Bearer ${await token({ sub: "bob" })}` }), { KV: kv });
+    expect(bearer.reached).toBe(false);
+    expect(closed).toEqual([[4401, "session revoked"]]);
+    expect(bearer.res.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("Origin: null and an http/https mismatch are cross-origin on HTTP", async () => {
+    for (const origin of ["null", "http://app.example.com", "https://app.example.com:8443"]) {
+      const r = await send("/rpc/x", { headers: await withCookie({ origin }) });
+      expect(r.res.status).toBe(403);
+      expect(r.reached).toBe(false);
+    }
+  });
+
+  test("AUTH_COOKIE must be a __Host- name on a deployed host (no sibling-subdomain cookie tossing)", async () => {
+    for (const name of ["pramen", "__Secure-pramen", "__host-pramen", "__Host-a;b"]) {
+      expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: name } as Env, "app.example.com")).toContain("AUTH_COOKIE");
+      expect((await send("/rpc/x", { headers: { origin: ORIGIN } }, { AUTH_COOKIE: name })).res.status).toBe(500);
+    }
+    expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: "__Host-pramen" } as Env, "app.example.com")).toBeNull();
+    expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: "pramen" } as Env, "localhost")).toBeNull(); // local dev
+  });
+
+  test("an invalid AUTH_COOKIE name is refused on EVERY host, with a message naming the real problem", async () => {
+    for (const name of ["__Host-a;b", "my session", "a=b"]) {
+      for (const host of ["app.example.com", "localhost"]) {
+        const reason = misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: name } as Env, host);
+        expect(reason).toContain("is not a valid cookie name");
+        expect(reason).not.toContain("__Host- prefix");
+      }
+    }
+    // On a local host it used to be an uncaught throw from clearSessionCookie; now a logged 500.
+    const res = await makeWorker(app).fetch(
+      new Request("http://localhost:8787/rpc/x", { method: "POST", body: "{}", headers: { origin: "http://localhost:8787", cookie: "my session=junk" } }),
+      { KV: makeKv(), AUTH_SECRET: SECRET, AUTH_COOKIE: "my session" } as never,
+      ectx,
+    );
+    expect(res.status).toBe(500);
+    // A valid name without the prefix gets the prefix message, and only on a deployed host.
+    expect(misconfiguration({ AUTH_SECRET: SECRET, AUTH_COOKIE: "pramen" } as Env, "app.example.com")).toContain("has no __Host- prefix");
+  });
+
+  test("the cookie is read on /rpc and /live only: elsewhere it is no credential (no 403, no 401, no clearing)", async () => {
+    const expired = await token({ exp: Math.floor(Date.now() / 1000) - 5 });
+    // A signed-in browser opening a URL from the address bar: Sec-Fetch-Site: none, no Origin.
+    for (const t of [undefined, expired]) {
+      const r = await send("/", { method: "GET", headers: await withCookie({ "sec-fetch-site": "none" }, t) });
+      expect(r.res.status).toBe(200);
+      expect(r.res.headers.get("set-cookie")).toBeNull();
+    }
+    // The admin routes see an anonymous caller (bearer only there), not a cross-origin refusal.
+    const admin = await send("/admin/schema", { method: "GET", headers: await withCookie({ "sec-fetch-site": "none" }) });
+    expect(((await admin.res.json()) as { error?: string }).error).not.toContain("cross-origin");
+    // /rpc still refuses it cross-origin.
+    expect((await send("/rpc/x", { method: "GET", headers: await withCookie({ "sec-fetch-site": "none" }) })).res.status).toBe(403);
+  });
+
+  describe("a session-issuing handler on a cookie call moves the cookie to the new token", () => {
+    // A worker whose DO answers `result` for any /rpc, and whose `rotate` handler declares
+    // `issuesSession` (`plain` does not).
+    const rpc = async (name: string, result: unknown, headers: Record<string, string>, extra: Record<string, unknown> = {}) => {
+      const PRAMEN = { idFromName: (n: string) => n, get: () => ({ fetch: async () => Response.json({ ok: true, result }) }) };
+      const handlers = { rotate: { kind: "mutation", run: () => null, issuesSession: true }, plain: { kind: "mutation", run: () => null } };
+      return makeWorker({ schema: { notes: {} }, handlers } as never).fetch(
+        new Request(`${ORIGIN}/rpc/${name}`, { method: "POST", body: "{}", headers }),
+        { KV: makeKv(), PRAMEN, FILES: {}, AUTH_SECRET: SECRET, AUTH_COOKIE: COOKIE, ...extra } as never,
+        ectx,
+      );
+    };
+
+    test("same user: Set-Cookie carries the new token, body unchanged", async () => {
+      const next = await token({ exp: Math.floor(Date.now() / 1000) + 600 });
+      const res = await rpc("rotate", { ok: true, token: next }, await withCookie({ origin: ORIGIN }));
+      expect(res.status).toBe(200);
+      const set = res.headers.get("set-cookie")!;
+      expect(set.startsWith(`${COOKIE}=${next};`)).toBe(true);
+      expect(set).toContain("HttpOnly");
+      expect(res.headers.get("x-pramen-session-rotated")).toBe("1"); // the client's cue to move its socket
+      expect(((await res.json()) as { result: { token: string } }).result.token).toBe(next);
+      // CORS rebuilds the response: the header survives.
+      const underCors = await rpc("rotate", { token: next }, await withCookie({ origin: ORIGIN }), { CORS_ORIGINS: "*" });
+      expect(underCors.headers.get("set-cookie")).toContain(next);
+    });
+
+    test("never for another user, a non-session token, an undeclared handler, a bearer or an anonymous call", async () => {
+      const otherUser = await token({ sub: "mallory" });
+      const forged = await signDevToken({ sub: "ada" }, "some-other-secret-value");
+      const own = await token();
+      const cases: [string, unknown, Record<string, string>][] = [
+        ["rotate", { token: otherUser }, await withCookie({ origin: ORIGIN })],
+        ["rotate", { token: forged }, await withCookie({ origin: ORIGIN })],
+        ["rotate", { token: "not-a-jwt" }, await withCookie({ origin: ORIGIN })],
+        ["rotate", { nothing: true }, await withCookie({ origin: ORIGIN })],
+        ["plain", { token: own }, await withCookie({ origin: ORIGIN })],
+        ["rotate", { token: own }, { origin: ORIGIN, authorization: `Bearer ${own}` }],
+        ["rotate", { token: own }, { origin: ORIGIN }],
+      ];
+      for (const [name, result, headers] of cases) {
+        const res = await rpc(name, result, headers);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("set-cookie")).toBeNull();
+        expect(res.headers.get("x-pramen-session-rotated")).toBeNull();
+      }
+    });
   });
 });

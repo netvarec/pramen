@@ -57,12 +57,28 @@ export function isLocalHost(hostname: string, opts: { lan?: boolean } = {}): boo
  *    sets the host, and a deployed route is never `localhost`.
  *  - `JWKS_URL` without both `AUTH_AUDIENCE` and `AUTH_ISSUER`, on any host: a key set
  *    alone accepts a token the same IdP minted for another client or directory, and its
- *    `roles` claim becomes authority here. Exported for tests. */
+ *    `roles` claim becomes authority here.
+ *  - `AUTH_COOKIE` that is not a valid cookie name (an RFC 6265 token), on any host: the
+ *    Worker could neither read it reliably nor clear it (`clearSessionCookie` throws).
+ *  - `AUTH_COOKIE` without the `__Host-` prefix, on a non-local host: a sibling subdomain
+ *    could plant, shadow or overwrite the session cookie. Exported for tests. */
 export function misconfiguration(env: Env, hostname: string): string | null {
   if (env.JWKS_URL && (!env.AUTH_AUDIENCE || !env.AUTH_ISSUER)) {
     return "JWKS_URL is set without AUTH_AUDIENCE and AUTH_ISSUER. Set both, so only tokens issued for this service are accepted.";
   }
+  // Checked on every host: an invalid name otherwise surfaced on a local host as an uncaught
+  // throw from `clearSessionCookie` (a bare 500 with no pramen log line).
+  if (env.AUTH_COOKIE && !COOKIE_NAME.test(env.AUTH_COOKIE)) {
+    return `AUTH_COOKIE '${env.AUTH_COOKIE}' is not a valid cookie name. Use letters, digits and !#$%&'*+-.^_\`|~ only, no spaces, ';' or '=' (e.g. __Host-pramen).`;
+  }
   if (isLocalHost(hostname, { lan: env.PRAMEN_DEV_ALLOW_LAN === "true" })) return null;
+  // A session cookie without `__Host-` can be set by any sibling subdomain (Domain=parent):
+  // planted to sign the user in as someone else, shadowed, or overwritten to sign them out.
+  // `__Host-` makes the browser refuse all of that. Local plain-http dev drops the prefix by
+  // itself (`sessionCookieName`), so only a deployed host must name it.
+  if (env.AUTH_COOKIE && !env.AUTH_COOKIE.startsWith("__Host-")) {
+    return `AUTH_COOKIE '${env.AUTH_COOKIE}' has no __Host- prefix. Name it __Host-<name> (e.g. __Host-pramen), so no sibling subdomain can plant or overwrite the session cookie.`;
+  }
   const dev = [
     { hit: env.PRAMEN_DEV_SEED === "true", what: "PRAMEN_DEV_SEED=true", fix: "PRAMEN_DEV_SEED=false" },
     { hit: env.AUTH_SECRET === DEV_SECRET, what: "AUTH_SECRET is the published dev secret", fix: "AUTH_SECRET" },
@@ -223,8 +239,8 @@ export interface RequestAuth {
 }
 
 /** The deployment guard, applied to an embedding app's request too: the Worker refuses to
- * serve a dev-secret or unbound-JWKS configuration, and an app authenticating its own routes
- * must not accept the tokens such a deployment would. */
+ * serve a dev-secret, unbound-JWKS or bad-`AUTH_COOKIE` configuration (`misconfiguration`),
+ * and an app authenticating its own routes must not accept the tokens such a deployment would. */
 function assertConfigured(env: Env, request: Request): void {
   const reason = misconfiguration(env, new URL(request.url).hostname);
   if (reason) throw new Error(`pramen: refusing to authenticate: ${reason}`);
@@ -249,7 +265,9 @@ function assertConfigured(env: Env, request: Request): void {
  * (fails closed). Test unsafe cookie routes on localhost or https.
  *
  * Throws when the deployment is misconfigured (dev-only secrets on a non-local host, JWKS
- * without audience and issuer): the condition under which the Worker refuses to serve. The
+ * without audience and issuer, an `AUTH_COOKIE` that is not a valid cookie name or, on a
+ * non-local host, has no `__Host-` prefix): the condition under which the Worker refuses to
+ * serve, see {@link misconfiguration}. The
  * message names the hostname and the offending settings, so catch it, log it, and answer a
  * generic 500 rather than echoing it to the visitor. */
 export async function authenticateRequest(request: Request, env: Env, opts: AuthenticateRequestOptions = {}): Promise<RequestAuth> {

@@ -426,8 +426,12 @@ describe("hard revocation reaches an open /live socket", () => {
     expect(JSON.parse(phone.sent.at(-1)!)).toMatchObject({ type: "error", id: "c1", code: "unauthorized", error: "session revoked" });
     expect(phone.closed).toEqual([4401, "session revoked"]);
     // The same token over HTTP and a fresh upgrade are refused too; the other session is not.
+    // A revoked upgrade is accepted and closed 4401 (a browser cannot read a refused upgrade's
+    // status), and never reaches the DO.
     expect((await h.call("/rpc/addItem", {}, { authorization: `Bearer ${phoneToken}` })).status).toBe(401);
-    expect((await h.upgrade(phoneToken)).status).toBe(401);
+    const socketsBefore = h.doFor("main").sockets.length;
+    expect((await h.upgrade(phoneToken)).headers.get("x-upgraded")).toBe("1");
+    expect(h.doFor("main").sockets.length).toBe(socketsBefore);
     await frame(h, laptop, { type: "call", id: "c2", name: "addItem", input: {} });
     expect(laptop.closed).toBeNull();
     expect(rows(h)).toEqual([{ by: "bob" }]);
@@ -452,7 +456,11 @@ describe("hard revocation reaches an open /live socket", () => {
     const http = await h.call("/rpc/addItem", {}, { authorization: `Bearer ${old}` });
     expect(http.status).toBe(401);
     expect(http.body).toMatchObject({ error: "session revoked", code: "unauthorized" });
-    expect((await h.upgrade(old)).status).toBe(401);
+    // A revoked upgrade is accepted and closed 4401 (a browser cannot read a refused upgrade's
+    // status), and never reaches the DO.
+    const socketsBefore = h.doFor("main").sockets.length;
+    expect((await h.upgrade(old)).headers.get("x-upgraded")).toBe("1");
+    expect(h.doFor("main").sockets.length).toBe(socketsBefore);
     await frame(h, fayWs, { type: "call", id: "c1", name: "addItem", input: {} });
     expect(fayWs.closed).toEqual([4401, "session revoked"]);
 
