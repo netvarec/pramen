@@ -16,6 +16,22 @@ there are no backward-compatibility guarantees yet.
 
 ### Added
 
+- **Per-session revocation: `signOut` and `jti` (`@pramen/auth`, `@pramen/server`).** Every
+  token `signToken` mints carries a random `jti`, carried on `Identity`. The new authenticated
+  **`signOut`** handler (in `authHandlers` and `createMagicLinkAuth`) revokes the caller's own
+  token until its `exp`, while the user's other sessions keep working: "sign out this device"
+  or "kill the leaked cookie" no longer means signing out everywhere or waiting for the TTL. The
+  check lives in `isIdentityRevoked`, so the Worker (HTTP, the WebSocket upgrade, both stores)
+  and an open socket (per frame and per push) all refuse a signed-out token. New helpers
+  `revokeSessionToken(kv, sub, jti, untilExp?)` and `isTokenRevoked(kv, sub, jti)` from
+  `@pramen/server`; the KV key is a SHA-256 of (sub, jti), so an issuer's short or predictable
+  `jti` cannot collide across users. Tokens without a `jti` stay valid (`signOut` answers
+  `{ revoked: false }`); an exp-less token with one is revoked permanently; `refreshSession`
+  mints a new `jti` and does not revoke the old token. **Cost:** one more KV read per
+  authenticated request, per socket frame and per broadcast lookup, in parallel with the
+  existing denylist and not-before reads (no added latency, but ~+50% KV reads, which a chatty
+  socket feels most). KV propagation: a signed-out token can keep working for up to ~60 s.
+
 - **The GS library summary (`@pramen/cms-theme-gs`).** The theme fills `slots.mediaOverview`
   with GS Library's six tiles: the library's size (only from the server's counts), the newest
   file of each kind in podoba's `LibrarySummaryCard`, and "Recently added". **`gsAdmin` changes**

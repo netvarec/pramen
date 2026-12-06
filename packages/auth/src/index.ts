@@ -16,7 +16,7 @@
 // magicLinkSchema too). It is transport-agnostic: you supply sendEmail; pramen owns
 // the token lifecycle. See createMagicLinkAuth below.
 
-import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore } from "@pramen/server";
+import { Entity, mutation, query, defaultTo, unique, hidden, policy, allow, $identity, BadRequest, Unauthorized, denySession, allowSession, isSystemRole, setSessionNotBefore, revokeSessionToken } from "@pramen/server";
 import type { AppTaskMap, CellValue, HandlerContext, HandlerMap, JsonObject, JsonValue, Policy, Row, SchemaDef } from "@pramen/server";
 import { adoptableBy, assertUsersTableShape, sessionIsFrom, tableClaim, usersTable, type UsersTable } from "./users-table.js";
 export { assertUsersTableShape, USERS_TABLE_COLUMNS } from "./users-table.js";
@@ -243,6 +243,13 @@ function dummyPasswordHash(): Promise<string> {
 
 // --- HS256 token signing (matches the verifier in @pramen/server auth.ts) ---
 
+/** A fresh token id: 128 random bits, base64url (22 chars). */
+const newJti = (): string => b64url(crypto.getRandomValues(new Uint8Array(16)));
+
+/** Sign an HS256 session token. Every token gets `iat`, `exp` (now + `ttlSeconds`, default
+ * 1h) and a random `jti`, so each one can be revoked on its own (`signOut`,
+ * `revokeSessionToken`) without touching the user's other sessions; `claims` may override
+ * any of them. */
 export async function signToken(
   claims: JsonObject,
   secret: string,
@@ -250,7 +257,7 @@ export async function signToken(
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = b64urlStr(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const body = b64urlStr(JSON.stringify({ iat: now, exp: now + (opts.ttlSeconds ?? 3600), ...claims }));
+  const body = b64urlStr(JSON.stringify({ iat: now, exp: now + (opts.ttlSeconds ?? 3600), jti: newJti(), ...claims }));
   const data = `${header}.${body}`;
   const key = await crypto.subtle.importKey("raw", enc(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, enc(data));
@@ -343,7 +350,15 @@ function parseCreds(raw: JsonValue): Credentials {
  * GRANT immediately (e.g. right after a subscription checkout flips the role) with no re-login.
  * Shared by password users (`authHandlers`) and magic-link users (`createMagicLinkAuth`): both
  * store the row in the same authSchema-shaped table keyed on the immutable `username`. `ttlOf`
- * supplies each factory's own configured TTL. */
+ * supplies each factory's own configured TTL.
+ *
+ * The new token has a new `jti` (signToken mints one). The caller's old token is NOT revoked:
+ * it stays valid until its own `exp`, as before. Revoking it here would cost a KV write per
+ * refresh and break legitimate overlap: tabs sharing one token race each other's refresh, a
+ * refresh whose response is lost would lock the user out, and an open WebSocket (its identity
+ * is fixed at upgrade) would be closed 4401 on every refresh. A client that wants the old
+ * token dead calls `signOut` with it; a session stolen and already refreshed from is a job for
+ * the not-before cut (sign out everywhere), which a per-token revocation cannot reach. */
 function buildRefreshSession(ttlOf: (ctx: HandlerContext) => number, table: UsersTable) {
   return mutation(
     async (ctx) => {
@@ -361,6 +376,32 @@ function buildRefreshSession(ttlOf: (ctx: HandlerContext) => number, table: User
       const roles = JSON.parse(String(u.roles)) as string[];
       const token = await signToken({ sub: String(u.username), roles, ...tableClaim(table, ctx.store) }, secretOf(ctx), { ttlSeconds: ttlOf(ctx) });
       return { token, user: { username: String(u.username), roles } };
+    },
+    { auth: "authenticated" },
+  );
+}
+
+/** Build the `signOut` handler: an AUTHENTICATED mutation that revokes the caller's OWN current
+ * token (its `jti`) until that token's `exp`, so a stolen copy of it (a cookie, a token in a
+ * log) stops working while the user's other sessions are untouched. The Worker and every open
+ * WebSocket check it through `isIdentityRevoked`.
+ *
+ * Returns `{ revoked: true }`, or `{ revoked: false }` for a token with no `jti` (minted before
+ * pramen added the claim, or an external IdP's token without one): such a token cannot be
+ * revoked on its own and simply lives to its `exp`. Not an error, so a client's sign-out never
+ * fails on it; the client discards its token either way. A token with a `jti` but no `exp`
+ * (only an external issuer mints one) is revoked PERMANENTLY, since it would never expire.
+ *
+ * Touches no users-table row, so it is the same in every factory that exports it, unlike
+ * `refreshSession`. KV is eventually consistent: the token can keep working for up to ~60 s
+ * (a region, the signing-out one included, may serve a cached "not revoked" read). */
+function buildSignOut() {
+  return mutation(
+    async (ctx) => {
+      const userId = requireUserId(ctx);
+      const exp = ctx.identity?.exp;
+      const until = typeof exp === "number" && Number.isFinite(exp) ? exp : undefined; // undefined: permanent
+      return { revoked: await revokeSessionToken(ctx.kv, userId, ctx.identity?.jti, until) };
     },
     { auth: "authenticated" },
   );
@@ -535,6 +576,10 @@ export function createAuthHandlers(opts: AuthHandlerOptions = {}) {
     // TTL (AUTH_SESSION_TTL_SECONDS). Lets a short TTL bound revocation lag without logging
     // the user out, and picks up role grants without re-login. See buildRefreshSession.
     refreshSession: buildRefreshSession(envSessionTtl, table),
+
+    // Revoke the caller's own current token (its `jti`) until its `exp`; other sessions of the
+    // same user keep working. See buildSignOut.
+    signOut: buildSignOut(),
   };
 }
 
@@ -778,6 +823,10 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
     // take the same `table`.
     refreshSession: buildRefreshSession(sessionTtl, table),
 
+    // Revoke the caller's own current token. Identical to authHandlers' (it touches no row), so
+    // which one is spread last does not matter.
+    signOut: buildSignOut(),
+
     /** Admin-only: create a passwordless user with the given roles (defaults if omitted)
      * and email them a fresh magic link. Idempotent: inviting an existing user just
      * resends the link and leaves their roles alone (admin uses setUserRoles for changes).
@@ -946,6 +995,10 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
 //  - Credential epoch (revokes only what came BEFORE): a password reset or change and a
 //    deletion stamp `credentialsChangedAt` and a KV notBefore entry (`setSessionNotBefore`), so
 //    refreshSession and the Worker refuse any token issued earlier while a fresh login works.
+//  - Per-session revocation (one token): every token signToken mints carries a random `jti`;
+//    `signOut` (authHandlers / createMagicLinkAuth) writes `authRevokedJti:<sha256(sub, jti)>`
+//    via `revokeSessionToken`, self-expiring at the token's `exp`, and the Worker and the DO refuse
+//    that token (and only it) through `isIdentityRevoked`.
 
 /** SQLite has no bool: `active` is stored 0/1 (NULL on a pre-column row = active). */
 function isActive(v: CellValue): boolean {
