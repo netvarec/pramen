@@ -577,11 +577,13 @@ export class PramenDOBase extends DurableObject<DoEnv> {
     if (targets.length === 0) return;
 
     // A socket revoked while connected must not receive this push: close it 4401 instead.
-    // One lookup per (user, iat), all in parallel. A socket that is revoked but not
+    // One lookup per (user, iat, jti), all in parallel. A socket that is revoked but not
     // targeted keeps no data flowing and is closed by its next frame or relevant push.
     // A failed lookup skips that socket for this push (fail closed) and is logged.
     const lookups = new Map<string, Promise<boolean | "error">>();
-    const keyOf = (identity: Identity | null) => JSON.stringify([identity?.userId ?? null, identity?.iat ?? null]);
+    // `jti` is part of the key: two sessions of one user minted in the same second share
+    // (user, iat), and signing one out must not close (or spare) the other.
+    const keyOf = (identity: Identity | null) => JSON.stringify([identity?.userId ?? null, identity?.iat ?? null, identity?.jti ?? null]);
     for (const { att } of targets) {
       const key = keyOf(att.identity);
       if (!lookups.has(key)) {

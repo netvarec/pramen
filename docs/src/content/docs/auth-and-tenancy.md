@@ -117,6 +117,9 @@ column, never returned by a read), `roles`, a mutable unique `email`, and an
 - **`refreshSession()`** (authenticated) → `{ token, user }` with **freshly read**
   roles and `active`, at the configured TTL. It refuses a token issued before the account's
   last credential change, or before the row itself was created.
+- **`signOut()`** (authenticated) → `{ revoked }`. Revokes the caller's **own current token**
+  until it expires; the user's other sessions keep working. See
+  [Signing out one session](#signing-out-one-session-jti).
 
 Token lifetime defaults to 1h; set `AUTH_SESSION_TTL_SECONDS` to tune it. It is the default
 for every minter; a factory's own `sessionTtlSeconds` (`createMagicLinkAuth`,
@@ -542,7 +545,7 @@ managed by your own handlers.
 Tokens are **stateless**: roles and `active` are baked in at login, and the Worker does
 no per-request database lookup. That is what keeps the core verify-only and reads
 cheap, but it means a token outlives a change to the account behind it. pramen closes
-that gap three ways, still with no session store.
+that gap four ways, still with no session store.
 
 ### Silent refresh
 
@@ -612,6 +615,58 @@ The same second is not "before", so a token issued in the reset's own second sur
 token with no `iat` cannot prove it is newer, so while an instant is set it is refused.
 Like the denylist entry, it self-expires at the TTL you pass (the session TTL).
 
+### Signing out one session (jti)
+
+The denylist and the not-before instant are per **user**: they end every session at once.
+"Sign out on this device" or "kill the cookie that leaked" wants **one** token gone and the
+user's other devices untouched. Every token `@pramen/auth` mints carries a random `jti`
+(token id), and **`signOut()`** revokes the caller's own:
+
+```ts
+await pramen.call("signOut"); // → { revoked: true }
+pramen.setToken(undefined);   // the client drops it either way
+```
+
+The handler writes one KV entry for that user's `jti` (keyed by a hash of both, so two users'
+tokens never collide even if an issuer reuses ids), self-expiring at the token's own `exp`,
+so the list only ever holds tokens that could still verify. Once the entry is visible (see
+the KV note below: up to ~60 s), the Worker refuses the token (`401` "session revoked") on
+HTTP, the WebSocket upgrade and both stores, and an open socket that carries it is closed
+**4401** on its next frame or push. It is the
+same check as the denylist (`isIdentityRevoked`), so every path that honours one honours the
+other. The helpers are exported for an app's own flows (an admin "end this session" button,
+a fraud signal):
+
+```ts
+import { revokeSessionToken, isTokenRevoked } from "@pramen/server";
+
+// Returns false (writes nothing) for a token without a jti; exp undefined = permanent.
+const revoked = await revokeSessionToken(ctx.kv, ctx.identity?.userId, ctx.identity?.jti, ctx.identity?.exp);
+```
+
+What it does **not** do:
+
+- **Tokens without a `jti`** (minted before pramen added the claim, or an external IdP's
+  token without one) cannot be revoked on their own and stay valid to their `exp`.
+  `signOut` answers `{ revoked: false }` for them rather than failing.
+- **`refreshSession` does not revoke the token it replaces.** The new token has a new
+  `jti`; the old one lives to its own `exp`, as before. Revoking it would break tabs that
+  share a token, lock a user out when a refresh response is lost, and close every open
+  socket on each refresh. So `signOut` ends exactly the token it is called with, not
+  earlier, unexpired tokens of the same login. A session that was stolen **and** refreshed
+  from needs the not-before cut (sign out everywhere) instead.
+- **A token with a `jti` but no `exp`** (only an external issuer mints one) is revoked
+  **permanently**: it would never expire, so neither does its entry.
+- **CMS preview links** carry the minter's user and `iat`, not the `jti`, so signing out does
+  not void a preview link already handed out (the denylist and not-before still do).
+- KV is eventually consistent: like the denylist, a signed-out token can keep working for up
+  to ~60 s, in every region **including the one that served `signOut`** (an edge may have
+  cached a "not revoked" read). The client should drop the token itself; the entry is the
+  backstop for copies it does not control. The TTL is clamped to KV's 60 s minimum.
+
+Each authenticated request (and each socket frame) makes one more KV read for this, in
+parallel with the denylist and not-before reads, so it adds no latency in series.
+
 ### Credential changes
 
 A password reset or change, and a deletion, retire every session issued **before** them while
@@ -628,8 +683,8 @@ A token without `iat` is refused by `refreshSession`. Custom users tables need t
 
 A WebSocket verifies its token **once, at upgrade**, and the identity is then fixed for
 the life of the socket, so a long-lived or hibernating connection could otherwise
-outlive its TTL indefinitely. The DO therefore re-checks the token's `exp`, the denylist
-and the not-before instant on every message and before every push: an expired or revoked
+outlive its TTL indefinitely. The DO therefore re-checks the token's `exp`, the denylist,
+the not-before instant and the token's own `jti` on every message and before every push: an expired or revoked
 socket receives an `unauthorized` error frame, is closed with **4401**, and stops
 receiving subscription pushes. The client should re-authenticate and reconnect
 (`@pramen/client`'s `setToken` does this for you). See [Live Queries](/docs/live-queries).
