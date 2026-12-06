@@ -763,17 +763,25 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
   const defaultRoles = opts.defaultRoles ?? DEFAULT_ROLES;
   const table = usersTable(opts.table);
   const cooldownMs = resendCooldownMs(opts.resendCooldownSeconds);
+  // Validated like resendCooldownSeconds: a string from config ("false") is truthy, and reading it
+  // as "signup allowed" would quietly open an app its operator believes is invite-only.
+  if (opts.signup !== undefined && typeof opts.signup !== "boolean") {
+    throw new Error(`@pramen/auth: signup must be a boolean, got ${JSON.stringify(opts.signup)}`);
+  }
   const signup = opts.signup ?? true;
 
   /** Whether `email` may be sent a link: a deactivated account (a deleted one is an inactive
-   * tombstone) never, a missing one only when links may sign up. Asked at request time and
+   * tombstone) never, a row the address owner cannot take (a password signup named after the
+   * address that never proved it, see adoptableBy) never, a missing one only when links may sign
+   * up. Without the adoptability check a stranger's `signup({ username: victim })` counted as an
+   * invitation, and the app mailed the victim links that login then refused. Asked at request time and
    * again by the send task right before it mints, so an account deactivated or deleted in
    * between gets nothing (the reset flow re-checks the same way). One SELECT by primary key.
    * An address that fails it skips the writes, so timing (not the answer) tells the two apart,
    * the same gap requestPasswordReset has; documented, not padded (auth-and-tenancy.md). */
   async function mayReceiveLink(ctx: HandlerContext, email: string): Promise<boolean> {
-    const rows = await ctx.db.exec(`SELECT active FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
-    return rows[0] ? isActive(rows[0].active) : signup;
+    const rows = await ctx.db.exec(`SELECT active, passwordHash, email, emailVerified FROM ${table.sql} WHERE username = ? LIMIT 1`, email);
+    return rows[0] ? isActive(rows[0].active) && adoptableBy(rows[0], email) : signup;
   }
 
   /** Revoke every link for `email` (only the latest request works), record the new
@@ -900,7 +908,9 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
           if (!adoptableBy(existing[0], email)) {
             throw new Unauthorized("an account with a password already uses this address without having confirmed it; sign in with its password or ask an administrator");
           }
-          if (!isActive(existing[0].active)) throw new Unauthorized("account is deactivated");
+          // Invite-only promises one opaque refusal: naming the deactivation would confirm the
+          // account exists and was disabled to whoever holds a forwarded or pre-deactivation link.
+          if (!isActive(existing[0].active)) throw new Unauthorized(signup ? "account is deactivated" : "invalid or expired link");
           roles = JSON.parse(String(existing[0].roles)) as string[];
         } else {
           // Invite-only: a link whose row is gone (deleted outright since the request) creates
@@ -945,7 +955,11 @@ export function createMagicLinkAuth(opts: MagicLinkOptions): AuthModule {
     sendMagicLinkEmail: async (ctx, payload) => {
       const { email, requestId, token: legacy } = payload as SendPayload;
       if (requestId === undefined) {
-        if (legacy !== undefined && (await legacyTokenIsLive(ctx, "auth_magic_links", legacy))) await opts.sendEmail(ctx, { email, token: legacy });
+        // Same eligibility re-check as below: an old-format row still in the outbox must not mail
+        // an account deactivated (or an address uninvited) since it was enqueued.
+        if (legacy !== undefined && (await legacyTokenIsLive(ctx, "auth_magic_links", legacy)) && (await mayReceiveLink(ctx, email))) {
+          await opts.sendEmail(ctx, { email, token: legacy });
+        }
         return;
       }
       // Re-checked here, right before minting: the account may have been deactivated or
@@ -1026,6 +1040,23 @@ const usersDb = (ctx: HandlerContext): UsersDb => ctx.db as UsersDb;
  * handler map and gate it with the matching `authPolicies({ table })`. The table must
  * have a `username` primary key and (for changeEmail/changePassword) `email`/
  * `passwordHash` columns. */
+/** Drop every emailed sign-in credential for `username`: its magic links (a magic-link username
+ * IS the address) and its password-reset tokens. Called on deactivation and deletion: a link
+ * mailed before either would otherwise work again if the account is reactivated inside the
+ * link's TTL, and neither request handler revokes them for an inactive account any more (both
+ * record nothing for one). Verify tokens are left alone: redeeming one only stamps the address
+ * the row already holds as proven, and grants no session or password.
+ * Each table exists only where the app spread its schema (`magicLinkSchema`,
+ * `emailTokenSchema`), so they are probed first rather than failing a statement inside the
+ * mutation's transaction. */
+async function revokeEmailedLinks(ctx: HandlerContext, username: string): Promise<void> {
+  const tables = new Set(
+    (await ctx.db.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('auth_magic_links', 'auth_email_tokens')")).map((r) => String(r.name)),
+  );
+  if (tables.has("auth_magic_links")) await ctx.db.exec("DELETE FROM auth_magic_links WHERE email = ?", username);
+  if (tables.has("auth_email_tokens")) await ctx.db.exec("DELETE FROM auth_email_tokens WHERE purpose = ? AND username = ?", PURPOSE_RESET, username);
+}
+
 export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } = {}) {
   const users = usersTable(opts.table);
   const table = users.name;
@@ -1065,7 +1096,9 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
      * refreshSession, AND revokes OUTSTANDING tokens immediately via the KV denylist (the
      * Worker fails them closed), so revocation no longer waits out the token TTL. The
      * denylist entry self-expires at the longest session TTL. Reactivating LIFTS the entry (it is
-     * username-scoped, so a stale entry would otherwise lock out even a fresh login). */
+     * username-scoped, so a stale entry would otherwise lock out even a fresh login).
+   * Deactivating also deletes the account's magic links and reset tokens (revokeEmailedLinks),
+   * so a reactivation never revives one mailed before it. */
     setUserActive: mutation(async (ctx, input: { username: string; active: boolean }) => {
       if (typeof input?.username !== "string" || input.username.length === 0) throw new BadRequest("username is required");
       if (typeof input?.active !== "boolean") throw new BadRequest("active must be a boolean");
@@ -1075,8 +1108,10 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       const updated = await usersDb(ctx).update(table, input.username, { active: input.active });
       if (!updated) throw new BadRequest("user not found");
       // KV is not part of the mutation's transaction, so do it after the update succeeds.
-      if (input.active === false) await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
-      else await allowSession(ctx.kv, input.username);
+      if (input.active === false) {
+        await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
+        await revokeEmailedLinks(ctx, input.username);
+      } else await allowSession(ctx.kv, input.username);
       return updated;
     }),
 
@@ -1091,7 +1126,8 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
      * is taken" / "account is deactivated"), and its email is released for a new account.
      *
      * So the write is an UPDATE of `active`: the admin UPDATE policy authorizes it, not the
-     * delete policy (`authPolicies().admin` grants both; a custom ACL must too). */
+     * delete policy (`authPolicies().admin` grants both; a custom ACL must too). Its magic links
+   * and reset tokens are deleted too (revokeEmailedLinks). */
     deleteUser: mutation(async (ctx, input: { username: string }) => {
       if (typeof input?.username !== "string" || input.username.length === 0) throw new BadRequest("username is required");
       if (input.username === ctx.identity?.userId) throw new BadRequest("cannot delete your own account");
@@ -1100,6 +1136,7 @@ export function createUserHandlers(opts: { table?: string; schema?: SchemaDef } 
       // Revoke at once, before anything else can fail: on D1 the deactivation above has already
       // committed, and a deactivated user whose sessions still work is the worst place to stop.
       await denySession(ctx.kv, input.username, maxSessionTtlOf(ctx.env));
+      await revokeEmailedLinks(ctx, input.username);
       // Only after the ACL'd write succeeded. Raw because none of these columns is (or should
       // be) writable through the admin policy; it only ever clears them. Pending reset and
       // verify links die with the email (both require it to still be the row's address).

@@ -315,8 +315,13 @@ log) for independent single-writer serialization and storage.
   app's: Cloudflare Email Sending via the `send_email`/`EMAIL` binding declared in
   `oblaka.ts`; magic-link users keyed on the immutable `username`, never the mutable
   `email`; `signup: false` = invite-only: request records/sends nothing without an ACTIVE row,
-  login never creates one; a deactivated row is never sent a link in either mode, and the send
-  task re-checks before minting); `createUserHandlers({ table })` + `authPolicies({ table, prefix, adminReadFields, … })`
+  login never creates one, and its refusals (no row, deactivated row) are the opaque `invalid or
+  expired link`; a non-boolean `signup` throws at construction. In either mode a deactivated row,
+  or one `adoptableBy` would refuse (a squatting password signup), is never sent a link, and the
+  send task, legacy payloads included, re-checks before minting; `setUserActive(false)` /
+  `deleteUser` delete the account's `auth_magic_links` rows and its `reset` rows in
+  `auth_email_tokens` (`revokeEmailedLinks`, probing `sqlite_master` first, since an app without
+  those schemas has no such tables), so reactivating cannot revive a link; verify tokens stay); `createUserHandlers({ table })` + `authPolicies({ table, prefix, adminReadFields, … })`
   for ACL-gated admin (`listUsers`/`setUserRoles`/`setUserActive`/`deleteUser`) + self
   (`changeEmail`/`changePassword`) management, over `auth_users` or your own
   authSchema-shaped table (`changeEmail` clears `emailVerified` BEFORE writing the address (on

@@ -363,8 +363,12 @@ const handlers = { ...authHandlers, ...magic /* … */ };
 
 - **`requestMagicLink({ email })`** → always `{ ok: true }` (no enumeration); records the
   request, and a task after commit mints the token, persists its hash and calls `sendEmail`.
-  A deactivated (or deleted) account is sent nothing, and the task checks again right before
-  it mints, so an account deactivated in between gets nothing either. One address gets at most one link per
+  A deactivated (or deleted) account is sent nothing, nor is an account the address owner
+  could not sign into (a password account named after the address that never confirmed it, see
+  below), and the task checks again right before it mints, so an account deactivated in between
+  gets nothing either. Deactivating or deleting an account also deletes its outstanding links
+  (magic links and password-reset links alike), so reactivating it never brings an old link back
+  to life. One address gets at most one link per
   `resendCooldownSeconds` (default 60) while the earlier link is unredeemed; a request inside
   the window still answers `{ ok: true }` and sends nothing. `createPasswordReset` and
   `createEmailVerification` take the same option. It stops one caller mail-bombing one inbox
@@ -384,16 +388,18 @@ const handlers = { ...authHandlers, ...magic /* … */ };
 `loginWithMagicLink` creates the account. For a closed app (a family site, an internal tool)
 pass `createMagicLinkAuth({ sendEmail, signup: false })`. Then `requestMagicLink` records and
 sends nothing unless an **active** account already exists under that address, and
-`loginWithMagicLink` never creates one: a link whose account is gone gets the same
-`invalid or expired link` 401 as a bad token. Accounts come from `inviteUser` (or your own
+`loginWithMagicLink` never creates one: a link whose account is gone, or whose account was
+deactivated, gets the same `invalid or expired link` 401 as a bad token. `signup` must be a
+boolean; anything else (a `"false"` string from config, say) throws when the factory is built. Accounts come from `inviteUser` (or your own
 handler). The response is the same `{ ok: true }` either way and the email goes out from a
 task, so the answer does not say which addresses have accounts.
 
 **Timing, in both modes.** The answer is the same, but the work behind it is not: a request
 that will send a link writes a pending row and enqueues a task, and one that will not stops
 after a single lookup. So response time can hint which kind an address is: under
-`signup: false`, whether it has an active account; under the default, whether its account was
-deactivated or deleted. The gap is a few database statements (on D1, a few round trips), the
+`signup: false`, whether it has an active account; in both modes, whether its account was
+deactivated or deleted, or is a password account named after the address that never confirmed
+it. The gap is a few database statements (on D1, a few round trips), the
 same one `requestPasswordReset` has always had, and the resend cooldown makes it a little
 noisier. pramen does not pad it with dummy writes. If it matters for your app, put a rate limit
 on these anonymous handlers at the edge, which also bounds how many addresses one caller can
